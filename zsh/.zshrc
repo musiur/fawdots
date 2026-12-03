@@ -10,3 +10,4 @@ source /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh
 source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 
 command -v neofetch >/dev/null 2>&1 && neofetch
+export PATH="$HOME/.local/bin:$PATH"
