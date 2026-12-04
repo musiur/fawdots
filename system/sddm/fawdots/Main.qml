@@ -2,7 +2,7 @@
 // wallpaper. Colors + background come from theme.conf.user, which
 // sddm-theme-sync rewrites (via matugen-apply) into /var/lib/fawdots-sddm.
 //
-// Layout: blurred wallpaper; clock + date up top; avatar, name and a pill
+// Layout: blurred wallpaper; clock + date up top; name and a pill
 // password field in the middle; session picker bottom-left, power buttons
 // bottom-right. Icons are Hugeicons (bundled font, same as waybar/kitty).
 import QtQuick
@@ -33,7 +33,6 @@ Rectangle {
     readonly property string icSleep: "䏤"
     readonly property string icSession: "䉒"
     readonly property string icCaps: "䈁"
-    readonly property string icUser: "䧬"
 
     FontLoader { id: iconFont; source: "hgi-stroke-rounded-bold.ttf" }
     readonly property string uiFont: "Ubuntu"
@@ -53,7 +52,6 @@ Rectangle {
             width: 1; height: 1
             property string uName: model.name
             property string uReal: model.realName
-            property string uIcon: model.icon
         }
     }
     ListView {
@@ -66,12 +64,6 @@ Rectangle {
     readonly property string userName: users.currentItem ? users.currentItem.uName : userModel.lastUser
     readonly property string displayName: users.currentItem && users.currentItem.uReal.length
                                           ? users.currentItem.uReal : userName
-    // Avatar: ~/.face(.icon) copied out by sddm-theme-sync, else the
-    // account icon — unless that's SDDM's stock silhouette (faces/.face.icon), in which case
-    // the accent initial (below) looks better.
-    readonly property string accountIcon: users.currentItem ? users.currentItem.uIcon : ""
-    readonly property string userIcon: cfg("avatar", "").length ? cfg("avatar", "")
-        : (/\/faces\/\.face\.icon$|default\.face\.icon$/.test(accountIcon) ? "" : accountIcon)
     readonly property string sessionName: sessions.currentItem ? sessions.currentItem.sName : ""
 
     function doLogin() {
@@ -159,58 +151,6 @@ Rectangle {
         y: parent.height * 0.56
         spacing: 14 * root.s
 
-        // Avatar: the account icon if SDDM has one, else an accent initial.
-        Item {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 96 * root.s; height: width
-
-            Rectangle {
-                id: avatarBg
-                anchors.fill: parent
-                radius: width / 2
-                color: root.cPrimary
-                border.width: 2
-                border.color: Qt.rgba(root.cFg.r, root.cFg.g, root.cFg.b, 0.25)
-                Text {
-                    anchors.centerIn: parent
-                    visible: avatarImg.status !== Image.Ready
-                    text: root.displayName.length ? root.displayName.charAt(0).toUpperCase() : ""
-                    font.family: root.uiFont
-                    font.pixelSize: parent.width * 0.42
-                    font.weight: Font.Bold
-                    color: root.cOnPrimary
-                }
-            }
-            Image {
-                id: avatarImg
-                anchors.fill: parent
-                anchors.margins: 2
-                source: root.userIcon
-                fillMode: Image.PreserveAspectCrop
-                visible: false
-            }
-            MultiEffect {
-                anchors.fill: avatarImg
-                source: avatarImg
-                visible: avatarImg.status === Image.Ready
-                maskEnabled: true
-                maskSource: avatarMask
-            }
-            Item {
-                id: avatarMask
-                anchors.fill: avatarImg
-                layer.enabled: true
-                visible: false
-                Rectangle { anchors.fill: parent; radius: width / 2 }
-            }
-            MouseArea {  // cycle users when there's more than one
-                anchors.fill: parent
-                enabled: userModel.count > 1
-                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: root.userIndex = (root.userIndex + 1) % userModel.count
-            }
-        }
-
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: root.displayName
@@ -218,6 +158,12 @@ Rectangle {
             font.pixelSize: 20 * root.s
             font.weight: Font.Bold
             color: root.cFg
+            MouseArea {  // cycle users when there's more than one
+                anchors.fill: parent
+                enabled: userModel.count > 1
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.userIndex = (root.userIndex + 1) % userModel.count
+            }
         }
 
         // Password pill

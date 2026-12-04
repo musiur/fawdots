@@ -3,6 +3,13 @@
 # Safe to re-run.
 set -euo pipefail
 
+# Must run as the desktop user: stow targets $HOME and yay refuses root.
+# The root-level steps (system/*/install.sh) sudo themselves.
+if [ "$(id -u)" -eq 0 ]; then
+	echo "Run ./install.sh as your normal user, not with sudo — it asks for your password when it needs root." >&2
+	exit 1
+fi
+
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # --- cosmetics ---------------------------------------------------------
@@ -54,7 +61,7 @@ PACMAN_PKGS=(stow swaybg hypridle hyprlock pipewire-pulse wireplumber grim slurp
 	wf-recorder hyprlauncher playerctl brightnessctl xdg-desktop-portal
 	xdg-desktop-portal-hyprland xdg-desktop-portal-gtk python-gobject gtk3 gtk-layer-shell
 	ttf-ubuntu-font-family ttf-ubuntu-nerd imagemagick zsh zsh-autosuggestions zsh-syntax-highlighting
-	less btop sddm)
+	less btop sddm plymouth)
 AUR_PKGS=(waypaper nwg-launchers oh-my-zsh-git neofetch mpvpaper brave-bin visual-studio-code-bin)
 
 step "Installing pacman packages"
@@ -119,6 +126,18 @@ if command -v sddm >/dev/null 2>&1; then
 	step "Installing the fawdots SDDM login theme"
 	note "theme -> /usr/share/sddm/themes/fawdots, data -> /var/lib/fawdots-sddm"
 	./system/sddm/install.sh
+fi
+
+# Quiet boot: no boot menu, no console text — Arch logo + progress bar
+# (Plymouth) straight into SDDM. Only for systemd-boot + mkinitcpio (UKI);
+# rebuilds the initramfs only when something changed.
+# (`bootctl is-installed` needs root; `bootctl status` reports the running
+# loader without it.)
+if command -v mkinitcpio >/dev/null 2>&1 \
+	&& bootctl status 2>/dev/null | grep -q 'Product: systemd-boot'; then
+	step "Setting up the quiet boot splash (Plymouth)"
+	note "hold Space at power-on to get the boot menu back"
+	./system/boot/install.sh
 fi
 
 step "Setting up XDG user directories (~/Pictures, ~/Downloads, etc.)"

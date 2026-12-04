@@ -58,17 +58,29 @@ fawdots/
 - **Login screen (SDDM)**: custom Qt6 theme in `system/sddm/fawdots/`
   (not a stow package — `install.sh` skips `system/`), installed by
   `system/sddm/install.sh` (sudo; `install.sh` runs it when sddm exists).
-  Blurred current wallpaper, date + large 12h clock, avatar (`~/.face.icon`
-  / `~/.face` if present, else an accent initial), frosted pill password
+  Blurred current wallpaper, date + large 12h clock, user name (no
+  avatar; click the name to cycle users if there are several), frosted pill password
   field with shake-on-failure and caps-lock hint, session pill (click to
   cycle) and Sleep / Restart / Shut down pills. Theme-synced: the greeter
   runs as `sddm` and can't read `$HOME` (mode 700), so `sddm-theme-sync`
-  (end of `matugen-apply`, never fatal) writes `background.jpg`,
-  `avatar.png` and `theme.conf.user` (matugen colors) to the user-owned
+  (end of `matugen-apply`, never fatal) writes `background.jpg`
+  and `theme.conf.user` (matugen colors) to the user-owned
   `/var/lib/fawdots-sddm`; the theme's `theme.conf.user` is a symlink there.
   QML stays root-owned — the user can change data, not greeter code.
   Preview without logging out:
   `sddm-greeter-qt6 --test-mode --theme /usr/share/sddm/themes/fawdots`.
+- **Boot (Plymouth, quiet)**: no boot menu and no console text — the Arch
+  logo with a thin progress bar under it, from power-on straight into SDDM.
+  `system/boot/install.sh` (sudo; `install.sh` runs it on systemd-boot +
+  mkinitcpio machines) installs `plymouth` and the theme in
+  `system/boot/plymouth/fawdots/`, adds the `plymouth` hook after `kms`,
+  appends `quiet splash loglevel=3 …` to `/etc/kernel/cmdline` (baked into
+  the UKI), sets systemd-boot `timeout 0`, and rebuilds with `mkinitcpio -P`
+  (only when something changed). The logo is systemd's own UKI splash
+  (`splash-arch.bmp`) drawn 1:1 and centred, exactly where systemd-stub
+  draws it before the kernel, so it doesn't jump at the handoff.
+  **Hold Space at power-on** for the boot menu (other entries, firmware
+  setup). Undo: restore the `*.fawdots.bak` files it lists, `mkinitcpio -P`.
 - **Click popovers (instead of tooltips)**: clicking network, sysmon,
   bluetooth, battery, sound or the clock opens a frosted popover —
   `scripts/.local/bin/waybar-popover <kind>` (`waybar-calendar` is now a
@@ -225,6 +237,7 @@ fawdots/
 | waybar           | status bar                          | pacman (extra) |
 | dunst            | notification daemon                 | pacman (extra) |
 | sddm             | display manager (fawdots login theme)| pacman (extra) |
+| plymouth         | boot splash (Arch logo + progress bar)| pacman (extra) |
 | networkmanager   | network management + waybar module  | pacman (extra) |
 | bluez            | bluetooth stack + waybar module     | pacman (extra) |
 | btop             | opened by clicking waybar's sysmon  | pacman (extra) |

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=fawdots
+Description=Arch logo (same spot as the UKI splash) with a thin progress bar
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/fawdots
+ScriptFile=/usr/share/plymouth/themes/fawdots/fawdots.script

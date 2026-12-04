@@ -1,0 +1,103 @@
+// fawdots boot splash: the Arch logo, then a thin rounded progress bar
+// under it, on black, from initramfs until the login screen.
+//
+// logo.png is systemd's own UKI splash (splash-arch.bmp, converted by
+// system/boot/install.sh) and is drawn 1:1 and centred, which is exactly how
+// systemd-stub draws it before the kernel starts. So the logo doesn't jump
+// when Plymouth takes over; only the bar appears.
+//
+// Plymouth's progress is estimated from previous boot durations, so it's
+// eased here to move smoothly and never go backwards.
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+
+// ------------------------------------------------------------------ logo
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.x = Math.Int((sw - logo.image.GetWidth()) / 2);
+logo.y = Math.Int((sh - logo.image.GetHeight()) / 2);
+logo.sprite.SetPosition(Window.GetX() + logo.x, Window.GetY() + logo.y, 10);
+
+// ------------------------------------------------------------------- bar
+bar.w = 220;
+bar.h = 4;
+bar.x = Window.GetX() + Math.Int((sw - bar.w) / 2);
+bar.y = Window.GetY() + logo.y + logo.image.GetHeight() + 48;
+
+track.image = Image("track.png").Scale(bar.w, bar.h);
+track.sprite = Sprite(track.image);
+track.sprite.SetPosition(bar.x, bar.y, 10);
+
+fill.source = Image("fill.png");
+fill.sprite = Sprite();
+fill.sprite.SetPosition(bar.x, bar.y, 11);
+fill.drawn = 0;
+
+target = 0;
+shown = 0;
+
+fun progress_cb(duration, progress) {
+    if (progress > global.target)
+        global.target = progress;
+}
+Plymouth.SetBootProgressFunction(progress_cb);
+
+fun refresh_cb() {
+    global.shown += (global.target - global.shown) * 0.06;
+    w = Math.Int(global.shown * bar.w);
+    if (w < bar.h) w = bar.h;  // a dot, never a sliver
+    if (w != fill.drawn) {
+        fill.sprite.SetImage(fill.source.Scale(w, bar.h));
+        global.fill.drawn = w;
+    }
+}
+Plymouth.SetRefreshFunction(refresh_cb);
+
+fun quit_cb() {
+    global.target = 1;
+    global.shown = 1;
+    fill.sprite.SetImage(fill.source.Scale(bar.w, bar.h));
+}
+Plymouth.SetQuitFunction(quit_cb);
+
+// ------------------------------------- password prompt (encrypted disks)
+// Not needed on an unencrypted root, but without it a LUKS prompt would be
+// invisible. The bar hides while the prompt is up.
+prompt.sprite = Sprite();
+prompt.sprite.SetZ(20);
+dots.sprite = Sprite();
+dots.sprite.SetZ(20);
+
+fun show_bar(on) {
+    track.sprite.SetOpacity(on);
+    fill.sprite.SetOpacity(on);
+}
+
+fun password_cb(text, bullets) {
+    show_bar(0);
+    if (text == "") text = "Password";
+    img = Image.Text(text, 0.85, 0.85, 0.85, 1, "Sans 12");
+    prompt.sprite.SetImage(img);
+    prompt.sprite.SetOpacity(1);
+    dots.sprite.SetOpacity(1);
+    prompt.sprite.SetPosition(Window.GetX() + Math.Int((sw - img.GetWidth()) / 2), bar.y - 10, 20);
+    s = "";
+    for (i = 0; i < bullets && i < 32; i++)
+        s += "•";
+    if (s == "") s = " ";
+    dimg = Image.Text(s, 1, 1, 1, 1, "Sans 14");
+    dots.sprite.SetImage(dimg);
+    dots.sprite.SetPosition(Window.GetX() + Math.Int((sw - dimg.GetWidth()) / 2), bar.y + 22, 20);
+}
+Plymouth.SetDisplayPasswordFunction(password_cb);
+
+fun normal_cb() {
+    prompt.sprite.SetOpacity(0);
+    dots.sprite.SetOpacity(0);
+    show_bar(1);
+}
+Plymouth.SetDisplayNormalFunction(normal_cb);
