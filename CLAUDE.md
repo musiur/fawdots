@@ -270,20 +270,46 @@ recording, polkit agent. Multi-machine via `install.sh`.
   the moment you moved onto it.
 
 - **The SDDM greeter runs as `sddm` and can't read `$HOME` (mode 700)** —
-  so the login theme can't point at the wallpaper or `~/.face.icon`
-  directly. `sddm-theme-sync` copies them (plus colors) into the
+  so the login theme can't point at the wallpaper directly.
+  `sddm-theme-sync` copies it (plus colors) into the
   user-owned `/var/lib/fawdots-sddm`, created once by
   `system/sddm/install.sh`. Testing the theme needs no root or logout:
   `sddm-greeter-qt6 --test-mode --theme <dir>` opens it as a normal window
   (power actions report unavailable there, so those pills hide). Two QML
   traps: a `visible: false` / zero-size `ListView` instantiates **no**
   delegates (user/session names came out blank — use a 1×1, opacity 0
-  view), and SDDM's stock avatar is `/usr/share/sddm/faces/.face.icon`.
+  view). The theme deliberately shows no avatar (removed at the user's request).
+- **Boot splash (`system/boot/`) can't be tested without root or a
+  reboot** — Claude has no sudo here, so `system/boot/install.sh` is run by
+  the user. Boot is systemd-boot + a mkinitcpio UKI (`arch-linux.efi`; the
+  cmdline lives in `/etc/kernel/cmdline` and is baked into the UKI, so any
+  cmdline change needs `mkinitcpio -P`). `/boot` is root-only (even
+  `bootctl is-installed` fails as a user; `bootctl status` works). The
+  Plymouth logo is deliberately `splash-arch.bmp` at 1:1 — the same image
+  the preset's `--splash` makes systemd-stub draw — so the logo stays put
+  across the stub → Plymouth handoff. Plymouth is a script theme; there's
+  no unprivileged previewer (`plymouthd` needs root), so layout was checked
+  with an ImageMagick mock only.
 - **Don't `pkill -f <pattern>` from a Bash tool call** whose own command
   line contains that pattern — it kills the calling shell (exit 144).
   Long process names are truncated to 15 chars for `pkill -x`
   (`sddm-greeter-qt6` → `pkill -x sddm-greeter-qt`).
 
+- **GTK3 traps hit building the control center (`waybar-popover control`)**:
+  `show_all()` on a widget with `no_show_all` set is a silent no-op (it
+  returns before touching children) — show the children, then `show()`
+  the box; a `Gtk.Stack` ignores `set_visible_child_name()` for a child
+  that isn't shown yet, so switch pages after `win.show_all()` (idle_add);
+  and adw-gtk3 draws its own knob on `scale slider` unless the CSS also
+  clears `background-image`/`box-shadow`. Also, Hugeicons'
+  `volume-mute-01` (U+4A13) is a bare speaker with no slash — it read as
+  "low volume", so muted now uses `volume-off` (U+4A15). Glyph names →
+  codepoints: dump the TTF's cmap with fontTools (`getBestCmap()`).
+- **Testing popovers from a shell**: launching the same kind twice is a
+  *toggle* (the second one closes the first and exits), so screenshot one,
+  then kill it via the PID file (`~/.local/state/fawdots/waybar-popover.pid`)
+  before the next. Never `pkill -f 'waybar-popover …'` from a tool call
+  (see the pkill gotcha above — it happened again).
 - **Never use matugen's `base16.*` for terminal ANSI colors.** base16 is
   raw image samples with no contrast guarantee — on a dark/AMOLED
   wallpaper (e.g. the tiger one) colors 0–6 and 9–14 all came out

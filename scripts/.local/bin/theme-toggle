@@ -1,33 +1,65 @@
 #!/usr/bin/env bash
-# Toggles between light and dark mode: regenerates theme colors for the
-# current wallpaper via matugen-apply, and syncs the GNOME color-scheme
-# gsettings key (some GTK apps check this instead of, or in addition to,
-# gtk.css @define-color overrides).
+# Switch light/dark mode everywhere.
+#
+#   theme-toggle            flip the current mode
+#   theme-toggle dark|light set a mode explicitly (control center uses this)
+#
+# 1. Writes the mode file (~/.local/state/fawdots/theme-mode).
+# 2. Picks a wallpaper that suits the new mode (wallpaper-for-mode: its
+#    Dark/Light name twin, else the last one used in that mode, else one
+#    bright/dark enough) and sets it through waypaper — whose post_command
+#    runs matugen-apply, regenerating every themed file in the new mode.
+#    If nothing suitable is found, the wallpaper stays and only the colors
+#    change.
+# 3. Tells apps that follow the desktop:
+#    - org.gnome.desktop.interface color-scheme → the XDG portal → GTK4 /
+#      libadwaita, Electron & Chromium apps (VS Code with
+#      window.autoDetectColorScheme, Discord's "Sync with computer", Brave).
+#    - vim (SIGUSR1 → re-reads the mode, see vim/.vimrc), btop (SIGUSR2 →
+#      reloads its config, theme from matugen). kitty, waybar, dunst, GTK3,
+#      Hyprland, hyprlock and the prompt are already handled by matugen.
 set -euo pipefail
 
-MODE_FILE="$HOME/.local/state/fawdots/theme-mode"
-mkdir -p "$(dirname "$MODE_FILE")"
+STATE="$HOME/.local/state/fawdots"
+MODE_FILE="$STATE/theme-mode"
+WAYPAPER_CONFIG="$HOME/.config/waypaper/config.ini"
+mkdir -p "$STATE"
 
 mode="dark"
 [ -f "$MODE_FILE" ] && mode="$(cat "$MODE_FILE")"
 
-if [ "$mode" = "dark" ]; then
-	new_mode="light"
-else
-	new_mode="dark"
-fi
+case "${1:-toggle}" in
+	dark | light) new_mode="$1" ;;
+	toggle) [ "$mode" = "dark" ] && new_mode="light" || new_mode="dark" ;;
+	*) echo "usage: theme-toggle [dark|light]" >&2; exit 2 ;;
+esac
 
 echo "$new_mode" >"$MODE_FILE"
 
-"$HOME/.local/bin/matugen-apply"
-
+# Desktop-wide preference first, so portal-driven apps flip immediately
+# while matugen works.
 if command -v gsettings >/dev/null 2>&1; then
-	if [ "$new_mode" = "dark" ]; then
-		gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
-	else
-		gsettings set org.gnome.desktop.interface color-scheme 'prefer-light' 2>/dev/null || true
-	fi
+	gsettings set org.gnome.desktop.interface color-scheme "prefer-$new_mode" 2>/dev/null || true
 fi
 
-command -v notify-send >/dev/null 2>&1 && notify-send "Theme" "Switched to $new_mode mode"
+current=$(grep -oP '^wallpaper\s*=\s*\K.*' "$WAYPAPER_CONFIG" 2>/dev/null | head -1 || true)
+current="${current/#\~/$HOME}"
+# Remember what's on screen now as the wallpaper of the mode we're leaving,
+# so toggling back returns to it.
+[ -n "$current" ] && [ -f "$current" ] && printf '%s\n' "$current" >"$STATE/wallpaper-$mode"
+next=$("$HOME/.local/bin/wallpaper-for-mode" "$new_mode" "$current" 2>/dev/null || true)
+
+if [ -n "$next" ] && [ "$next" != "$current" ] && command -v waypaper >/dev/null 2>&1; then
+	# waypaper sets the wallpaper, saves it, and runs post_command
+	# (matugen-apply "$wallpaper") with the mode file already updated.
+	waypaper --wallpaper "$next" >/dev/null 2>&1 || "$HOME/.local/bin/matugen-apply" "$next"
+else
+	"$HOME/.local/bin/matugen-apply"
+fi
+
+pkill -USR1 -x vim 2>/dev/null || true
+pkill -USR2 -x btop 2>/dev/null || true
+
+command -v notify-send >/dev/null 2>&1 &&
+	notify-send -a "Theme" -h string:x-dunst-stack-tag:theme "Theme" "Switched to $new_mode mode"
 exit 0

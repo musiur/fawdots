@@ -3,7 +3,7 @@
 # theme's QML). Re-execs itself with sudo. Idempotent.
 #
 #   /usr/share/sddm/themes/fawdots/   QML + metadata + icon font (root-owned)
-#   /var/lib/fawdots-sddm/            background.jpg, avatar.png,
+#   /var/lib/fawdots-sddm/            background.jpg,
 #                                     theme.conf.user — owned by the desktop
 #                                     user so sddm-theme-sync (run from
 #                                     matugen-apply) updates them without root.

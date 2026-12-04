@@ -32,16 +32,7 @@ if [ -n "$wallpaper" ] && [ -f "$wallpaper" ]; then
 	mv -f "$target/background.tmp.jpg" "$target/background.jpg"
 fi
 
-# Avatar: ~/.face.icon or ~/.face (unreadable to the greeter in $HOME).
-avatar_line=""
-for face in "$HOME/.face.icon" "$HOME/.face"; do
-	if [ -f "$face" ]; then
-		magick "${face}[0]" -resize '256x256^' -gravity center -extent 256x256 "$target/avatar.png"
-		avatar_line="avatar=\"$target/avatar.png\""
-		break
-	fi
-done
-[ -n "$avatar_line" ] || rm -f "$target/avatar.png"
+rm -f "$target/avatar.png"  # left over from when the greeter showed an avatar
 
 tmp="$target/theme.conf.user.tmp"
 cat > "$tmp" <<EOF
@@ -53,6 +44,5 @@ onPrimary="$(get on_primary)"
 backgroundColor="$(get background)"
 foreground="$(get foreground)"
 surface="$(get surface)"
-$avatar_line
 EOF
 mv -f "$tmp" "$target/theme.conf.user"
