@@ -39,6 +39,9 @@ cat >"$sheet" <<'EOF'
   SUPER + scroll         Cycle workspaces
   SUPER + drag (LMB)     Move window
   SUPER + drag (RMB)     Resize window
+  SUPER + ALT + drag     Resize window (touchpad-friendly)
+  SUPER + CTRL + arrows  Resize active window (hold)
+  Drag window seam/edge  Resize window
 
  THEME
   SUPER + SHIFT + D      Toggle light/dark mode

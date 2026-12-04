@@ -119,7 +119,12 @@ hl.env("HYPRCURSOR_SIZE", "24")
 -- Refer to https://wiki.hypr.land/Configuring/Basics/Variables/
 hl.config({
     general = {
-        gaps_in  = 0,
+        -- Not 0: with no gaps and no border, tiled windows touch, every pixel
+        -- belongs to some window's content, and there is nothing to grab for
+        -- resize_on_border (extend_border_grab_area never reaches into the
+        -- neighbour). 1 -> a 2px seam between tiled windows, which is the
+        -- drag target for resizing them.
+        gaps_in  = 1,
         gaps_out = 0,
 
         border_size = 0,
@@ -129,8 +134,12 @@ hl.config({
             inactive_border = colors.inactive_border,
         },
 
-        -- Set to true to enable resizing windows by clicking and dragging on borders and gaps
-        resize_on_border = false,
+        -- Drag a window's edge to resize it. Floating: grab within 12px
+        -- *outside* the edge (extend_border_grab_area). Tiled: grab the seam
+        -- between windows (gaps_in above).
+        resize_on_border        = true,
+        extend_border_grab_area = 12,
+        hover_icon_on_border    = true,
 
         -- Please see https://wiki.hypr.land/Configuring/Advanced-and-Cool/Tearing/ before you turn this on
         allow_tearing = false,
@@ -338,6 +347,17 @@ hl.bind(mainMod .. " + mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
 -- Move/resize windows with mainMod + LMB/RMB and dragging
 hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
 hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+-- Touchpad-friendly resize: SUPER + ALT + left-drag (right-click-drag is
+-- awkward on a touchpad).
+hl.bind(mainMod .. " + ALT + mouse:272", hl.dsp.window.resize(), { mouse = true })
+
+-- Resize the active window from the keyboard: SUPER + CTRL + arrows
+-- (hold to repeat). Works for tiled (moves the split) and floating windows.
+local resizeStep = 40
+hl.bind(mainMod .. " + CTRL + left",  hl.dsp.window.resize({ x = -resizeStep, y = 0, relative = true }), { repeating = true })
+hl.bind(mainMod .. " + CTRL + right", hl.dsp.window.resize({ x =  resizeStep, y = 0, relative = true }), { repeating = true })
+hl.bind(mainMod .. " + CTRL + up",    hl.dsp.window.resize({ x = 0, y = -resizeStep, relative = true }), { repeating = true })
+hl.bind(mainMod .. " + CTRL + down",  hl.dsp.window.resize({ x = 0, y =  resizeStep, relative = true }), { repeating = true })
 
 -- Laptop multimedia keys for volume and LCD brightness.
 -- swayosd-client shows the OSD popup and performs the actual change; the
