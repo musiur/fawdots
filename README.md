@@ -21,7 +21,8 @@ fawdots/
   zsh/.zshrc               Shell kitty launches (Oh My Zsh + autosuggestions/syntax-highlighting)
   zsh/.config/zsh/themes/  fawdots powerline prompt theme (colors from matugen)
   neofetch/.config/neofetch/ System info + sticker art (config.conf; stickers.png is generated)
-  scripts/.local/bin/      matugen-apply, theme-toggle, record-toggle, neofetch-sticker
+  scripts/.local/bin/      matugen-apply, theme-toggle, wallpaper-for-mode, app-theme-setup,
+                           record-toggle, neofetch-sticker
   install.sh                Bootstrap script for a fresh machine
 ```
 
@@ -81,6 +82,31 @@ fawdots/
   draws it before the kernel, so it doesn't jump at the handoff.
   **Hold Space at power-on** for the boot menu (other entries, firmware
   setup). Undo: restore the `*.fawdots.bak` files it lists, `mkinitcpio -P`.
+- **Control center** (waybar's right-most icon → `waybar-popover control`,
+  Android 16/17-style quick settings): clock, date and battery; tiles for
+  Wi-Fi, Bluetooth, Dark mode and Do not disturb (tap toggles; the chevron
+  on Wi-Fi/Bluetooth opens a page listing networks — tap to join, with an
+  inline password field for new secured ones — or paired devices — tap to
+  connect/disconnect); thick volume and brightness sliders (mute button
+  beside volume); a media card for whatever MPRIS player is active
+  (browsers, Spotify, mpv…: art, title, artist, progress, prev/play/next —
+  hidden when there's no player); and Lock / Sleep / Switch user / Sign out
+  / Restart / Power off. Sign out, Restart and Power off ask for a second
+  tap ("Confirm?", 4 s). Switch user locks the session and asks SDDM for
+  its greeter (`SwitchToGreeter` over D-Bus). `waybar-popover control wifi`
+  / `… control bt` open straight on a page.
+- **Bar state icons**: Bluetooth is crossed out when off, a plain rune when
+  on, and a circled, accent-colored rune when a device is connected; the
+  volume icon becomes a slashed speaker when muted (the old "mute" glyph
+  was a bare speaker that read as "quiet"); the network module shows only
+  its icon and rates (the connection name is in the popovers).
+- **Audio bars (waybar centre)**: `waybar-cava` shows a live 14-band
+  spectrum (▁…█, accent-colored) whenever any app is playing, and
+  disappears when nothing is. No cava needed: it watches `pactl` for
+  uncorked playback streams, and only then records the default sink's
+  monitor with `parec` and FFTs it with numpy (~20 fps, auto-gained so the
+  bars use their full height at any volume). Idle cost is one `pactl` call
+  a second. Click to play/pause (playerctl).
 - **Click popovers (instead of tooltips)**: clicking network, sysmon,
   bluetooth, battery, sound or the clock opens a frosted popover —
   `scripts/.local/bin/waybar-popover <kind>` (`waybar-calendar` is now a
@@ -237,6 +263,7 @@ fawdots/
 | waybar           | status bar                          | pacman (extra) |
 | dunst            | notification daemon                 | pacman (extra) |
 | sddm             | display manager (fawdots login theme)| pacman (extra) |
+| python-numpy     | FFT for the waybar audio bars        | pacman (extra) |
 | plymouth         | boot splash (Arch logo + progress bar)| pacman (extra) |
 | networkmanager   | network management + waybar module  | pacman (extra) |
 | bluez            | bluetooth stack + waybar module     | pacman (extra) |
@@ -312,8 +339,27 @@ via satty's toolbar/keybinds (see `satty --man` for the full list).
 
 `SUPER+W` opens [waypaper](https://github.com/anufrievroman/waypaper) (AUR),
 a thumbnail picker over `~/Pictures/Wallpapers` (drop your own images there —
-none are bundled). `SUPER+SHIFT+D` toggles light/dark mode for whichever
-wallpaper is currently set.
+none are bundled). `SUPER+SHIFT+D` (or the control center's Dark mode
+tile) toggles light/dark mode, and **switches to a wallpaper that suits the
+new mode** (`wallpaper-for-mode`), in this order: the current wallpaper's
+name twin (`…-Dark-…` ↔ `…-Light-…`, also night/day); the wallpaper you last
+used in that mode (remembered per mode in
+`~/.local/state/fawdots/wallpaper-{dark,light}`, so toggling back and forth
+returns to the same two); the current wallpaper if it's already bright/dark
+enough; else a random still image whose brightness fits (mean luma of a
+64px thumbnail, cached in `~/.cache/fawdots/wallpaper-luma.tsv`; a
+`light/` or `dark/` subfolder of `~/Pictures/Wallpapers` is searched first).
+
+Apps that follow the switch: everything matugen themes (waybar, kitty,
+dunst, Hyprland, hyprlock, GTK3/4, the prompt, btop via a generated
+`matugen` theme — SIGUSR2 reloads a running one), plus everything that
+reads the portal's `color-scheme`: Brave/Chromium, VS Code
+(`window.autoDetectColorScheme`, set by `app-theme-setup` with your dark
+theme and its light twin), Discord **if** *Settings → Appearance → Sync with
+computer* is chosen (Discord keeps that setting server-side, so it can't be
+set from a file), and libadwaita apps. vim follows via `vim/.vimrc` (sets
+`'background'` from the mode file; SIGUSR1 updates open vims). Spotify has
+no light theme.
 
 Both actions funnel through two scripts in `scripts/.local/bin/`:
 
@@ -326,10 +372,11 @@ Both actions funnel through two scripts in `scripts/.local/bin/`:
   (`--prefer saturation` avoids an interactive terminal prompt when an image
   has multiple equally-dominant colors — no TTY is available when waypaper
   or a keybind invokes this as a background process.)
-- **`theme-toggle`** — flips the mode file, calls `matugen-apply` (no
-  wallpaper arg, so it reuses the current one), and syncs GNOME's
-  `color-scheme` gsettings key (some GTK apps check that instead of, or in
-  addition to, `gtk.css`).
+- **`theme-toggle [dark|light]`** — flips (or sets) the mode file, sets
+  GNOME's `color-scheme` gsettings key (→ portal → browsers, Electron,
+  libadwaita), picks a wallpaper for the mode and sets it with
+  `waypaper --wallpaper` (whose `post_command` runs `matugen-apply`), or
+  just runs `matugen-apply` if the wallpaper stays; then signals vim/btop.
 
 waypaper's `post_command` (in `waypaper/.config/waypaper/config.ini`) is
 just `~/.local/bin/matugen-apply "$wallpaper"` — picking a new wallpaper

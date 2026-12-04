@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Print a wallpaper that suits a light/dark mode.
+
+Usage: wallpaper-for-mode dark|light [current-wallpaper]
+
+Used by theme-set when switching modes. Picks, in order:
+  1. the current wallpaper's name counterpart, e.g.
+     26-Tahoe-Dark-6K.png <-> 26-Tahoe-Light-6K.png (also night/day);
+  2. the wallpaper last used in that mode (matugen-apply records it in
+     ~/.local/state/fawdots/wallpaper-<mode>), if it still exists;
+  3. the current wallpaper, if it's already bright/dark enough;
+  4. a random still image from ~/Pictures/Wallpapers (and its light/ or
+     dark/ subfolder, if present) whose brightness fits.
+
+Brightness is the mean luma of a 64px thumbnail of the first frame, cached
+in ~/.cache/fawdots/wallpaper-luma.tsv by path + mtime, and measured lazily
+(one image at a time, only until a match is found) because some wallpapers
+are 100+ megapixels. Prints nothing and exits 1 if there's no candidate.
+"""
+import os
+import random
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+WALLS = HOME / "Pictures/Wallpapers"
+STATE = HOME / ".local/state/fawdots"
+CACHE = HOME / ".cache/fawdots/wallpaper-luma.tsv"
+STILL = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+DARK_MAX, LIGHT_MIN = 0.38, 0.55
+PAIRS = [("dark", "light"), ("night", "day")]
+
+
+def load_cache():
+    cache = {}
+    try:
+        for line in CACHE.read_text().splitlines():
+            path, mtime, luma = line.split("\t")
+            cache[path] = (float(mtime), float(luma))
+    except (OSError, ValueError):
+        pass
+    return cache
+
+
+CACHE_DATA = load_cache()
+
+
+def luma(p):
+    p = str(p)
+    try:
+        mtime = os.path.getmtime(p)
+    except OSError:
+        return None
+    hit = CACHE_DATA.get(p)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        out = subprocess.run(
+            ["magick", "-define", "jpeg:size=256x256", f"{p}[0]",
+             "-resize", "64x64!", "-colorspace", "Gray", "-format", "%[fx:mean]", "info:"],
+            capture_output=True, text=True, timeout=60).stdout.strip()
+        val = float(out)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    CACHE_DATA[p] = (mtime, val)
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    with CACHE.open("a") as f:
+        f.write(f"{p}\t{mtime}\t{val}\n")
+    return val
+
+
+def fits(p, mode):
+    v = luma(p)
+    if v is None:
+        return False
+    return v <= DARK_MAX if mode == "dark" else v >= LIGHT_MIN
+
+
+def counterpart(cur, mode):
+    name = cur.name
+    for dark, light in PAIRS:
+        want, other = (dark, light) if mode == "dark" else (light, dark)
+        if re.search(other, name, re.I):
+            def swap(m):
+                s = m.group(0)
+                return want.upper() if s.isupper() else want.capitalize() if s[0].isupper() else want
+            cand = cur.with_name(re.sub(other, swap, name, flags=re.I))
+            if cand.is_file():
+                return cand
+            # Same stem, different extension.
+            for f in cur.parent.glob(cand.stem + ".*"):
+                if f.suffix.lower() in STILL:
+                    return f
+    return None
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("dark", "light"):
+        sys.exit("usage: wallpaper-for-mode dark|light [current-wallpaper]")
+    mode = sys.argv[1]
+    cur = Path(os.path.expanduser(sys.argv[2])) if len(sys.argv) > 2 and sys.argv[2] else None
+
+    if cur:
+        c = counterpart(cur, mode)
+        if c:
+            return print(c)
+
+    try:
+        remembered = Path((STATE / f"wallpaper-{mode}").read_text().strip())
+        if remembered.is_file() and remembered != cur:
+            return print(remembered)
+    except OSError:
+        pass
+
+    if cur and cur.is_file() and cur.suffix.lower() in STILL and fits(cur, mode):
+        return print(cur)
+
+    pool = [p for d in (WALLS / mode, WALLS) if d.is_dir()
+            for p in d.iterdir() if p.is_file() and p.suffix.lower() in STILL and p != cur]
+    # Already-measured matches first (instant), then measure the rest lazily.
+    known = [p for p in pool if str(p) in CACHE_DATA and fits(p, mode)]
+    if known:
+        return print(random.choice(known))
+    random.shuffle(pool)
+    for p in pool:
+        if fits(p, mode):
+            return print(p)
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

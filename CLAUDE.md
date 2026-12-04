@@ -295,6 +295,21 @@ recording, polkit agent. Multi-machine via `install.sh`.
   Long process names are truncated to 15 chars for `pkill -x`
   (`sddm-greeter-qt6` → `pkill -x sddm-greeter-qt`).
 
+- **GTK3 traps hit building the control center (`waybar-popover control`)**:
+  `show_all()` on a widget with `no_show_all` set is a silent no-op (it
+  returns before touching children) — show the children, then `show()`
+  the box; a `Gtk.Stack` ignores `set_visible_child_name()` for a child
+  that isn't shown yet, so switch pages after `win.show_all()` (idle_add);
+  and adw-gtk3 draws its own knob on `scale slider` unless the CSS also
+  clears `background-image`/`box-shadow`. Also, Hugeicons'
+  `volume-mute-01` (U+4A13) is a bare speaker with no slash — it read as
+  "low volume", so muted now uses `volume-off` (U+4A15). Glyph names →
+  codepoints: dump the TTF's cmap with fontTools (`getBestCmap()`).
+- **Testing popovers from a shell**: launching the same kind twice is a
+  *toggle* (the second one closes the first and exits), so screenshot one,
+  then kill it via the PID file (`~/.local/state/fawdots/waybar-popover.pid`)
+  before the next. Never `pkill -f 'waybar-popover …'` from a tool call
+  (see the pkill gotcha above — it happened again).
 - **Never use matugen's `base16.*` for terminal ANSI colors.** base16 is
   raw image samples with no contrast guarantee — on a dark/AMOLED
   wallpaper (e.g. the tiger one) colors 0–6 and 9–14 all came out

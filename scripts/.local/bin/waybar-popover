@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Click-to-open popovers for waybar modules (replaces GTK tooltips).
 
-Usage: waybar-popover {sysmon|network|bluetooth|battery|sound|calendar}
+Usage: waybar-popover {control|sysmon|network|bluetooth|battery|sound|calendar}
+
+`control` is the control center (Android-style quick settings): tiles for
+Wi-Fi / Bluetooth / dark mode / do-not-disturb (each with a details page
+for Wi-Fi networks and Bluetooth devices), volume and brightness sliders,
+the current media player (any MPRIS app: browsers, Spotify, mpv, …) and
+power actions.
 
 Waybar has no hover hooks, and its tooltips are a single Pango label, so
 each module's on-click runs this instead: a small gtk-layer-shell window
@@ -31,6 +37,9 @@ moment you moved onto it.
 """
 import calendar
 import glob
+import hashlib
+import threading
+import urllib.request
 import os
 import re
 import signal
@@ -45,7 +54,14 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
-from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell  # noqa: E402
+
+try:  # MPRIS media players (playerctl's GObject library)
+    gi.require_version("Playerctl", "2.0")
+    from gi.repository import Playerctl  # noqa: E402
+except (ValueError, ImportError):
+    Playerctl = None
 
 STATE_DIR = Path.home() / ".local/state/fawdots"
 PID_FILE = STATE_DIR / "waybar-popover.pid"
@@ -59,11 +75,18 @@ I = {
     "wifi": "䩔", "wifi_off": "䩦", "wifi_disc": "䩚",
     "bt": "㱌", "bt_off": "㱉",
     "bat": "㯡", "bat_chg": "㯝",
-    "vol": "䨐", "vol_low": "䨑", "mute": "䨓",
+    "vol": "䨐", "vol_low": "䨑", "mute": "䨕",
     "speed": "㻠", "cpu": "㺌", "gpu": "䃭", "ram": "㶽",
     "cal": "㳦", "settings": "䛂", "down": "㭚", "up": "㮆",
     "phones": "䄯", "link": "䊔", "sliders": "䝆",
+    "back": "㭪", "chev": "㭹", "tick": "䤈", "lock": "䟊", "moon": "䏤",
+    "sun": "䠧", "dnd": "䒔", "bell": "䒌", "music": "䑎", "play": "䔻",
+    "pause": "䓩", "next": "䑮", "prev": "䖌", "power": "䋓", "restart": "䗬",
+    "logout": "䋒", "switch_user": "䧩", "bt_on": "㱈", "computer": "㹙",
+    "keyboard": "䈁", "mouse": "䐗", "phone": "䝋", "speaker": "䞒",
+    "watch": "䨵", "gamepad": "䂦", "search": "㱊",
 }
+WIDTHS = {"control": 372}
 
 
 # --------------------------------------------------------------- helpers
@@ -608,10 +631,715 @@ class Calendar:
     def refresh(self):
         return True
 
+# ------------------------------------------------------ control center
+STATE_MODE = STATE_DIR / "theme-mode"
+ART_CACHE = Path.home() / ".cache/fawdots/art"
+BACKLIGHT = next(iter(sorted(glob.glob("/sys/class/backlight/*"))), None)
 
-KINDS = {"sysmon": Sysmon, "network": Network, "bluetooth": Bluetooth,
+
+def nm_split(line):
+    """nmcli -t fields: ':' separated, with '\\:' escapes inside values."""
+    return [f.replace("\\:", ":").replace("\\\\", "\\") for f in re.split(r"(?<!\\):", line)]
+
+
+def run_async(cmd, done=None, timeout=20):
+    """Run cmd off the UI thread; call done(ok, stdout) back on it."""
+    def work():
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            ok, out = r.returncode == 0, (r.stdout or "") + (r.stderr or "")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            ok, out = False, str(e)
+        if done:
+            GLib.idle_add(lambda: (done(ok, out), False)[1])
+    threading.Thread(target=work, daemon=True).start()
+
+
+def set_note(lbl, text):
+    """Status line under a page header; takes no space when empty."""
+    lbl.set_text(text)
+    lbl.set_no_show_all(True)
+    lbl.set_visible(bool(text))
+
+
+def set_icon(lbl, ch):
+    lbl.set_markup(f"<span font_family='{ICON_FONT}'>{ch}</span>")
+
+
+def round_button(ch, cb, cls="round"):
+    b = Gtk.Button()
+    b.set_relief(Gtk.ReliefStyle.NONE)
+    b.get_style_context().add_class(cls)
+    ic = icon(ch, "btn-icon")
+    b.add(ic)
+    b.connect("clicked", lambda *_: cb())
+    b.icon = ic
+    return b
+
+
+def klass(widget, name, on):
+    ctx = widget.get_style_context()
+    (ctx.add_class if on else ctx.remove_class)(name)
+
+
+class Tile:
+    """Android-style quick-settings tile: tap toggles; optional chevron
+    opens a details page."""
+
+    def __init__(self, ch, title, on_toggle, on_details=None):
+        self.box = Gtk.Box()
+        self.box.get_style_context().add_class("tile")
+        main = Gtk.Button()
+        main.set_relief(Gtk.ReliefStyle.NONE)
+        main.get_style_context().add_class("tile-main")
+        inner = Gtk.Box(spacing=10)
+        self.icon = icon(ch, "tile-icon")
+        inner.pack_start(self.icon, False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        col.set_valign(Gtk.Align.CENTER)
+        col.pack_start(label(title, "tile-title"), False, False, 0)
+        self.status = label("", "tile-status")
+        col.pack_start(self.status, False, False, 0)
+        inner.pack_start(col, True, True, 0)
+        main.add(inner)
+        main.connect("clicked", lambda *_: on_toggle())
+        self.box.pack_start(main, True, True, 0)
+        if on_details:
+            chev = round_button(I["chev"], on_details, "tile-chev")
+            self.box.pack_end(chev, False, False, 0)
+
+    def update(self, on, status, ch=None):
+        klass(self.box, "on", on)
+        self.status.set_text(status)
+        if ch:
+            set_icon(self.icon, ch)
+
+
+class BigSlider:
+    """Thick pill slider with the icon drawn inside it (Android 16/17)."""
+
+    def __init__(self, ch, on_change):
+        self.overlay = Gtk.Overlay()
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.scale.set_draw_value(False)
+        self.scale.set_hexpand(True)
+        self.scale.get_style_context().add_class("big")
+        self.overlay.add(self.scale)
+        self.icon = icon(ch, "slider-icon")
+        self.icon.set_halign(Gtk.Align.START)
+        self.icon.set_valign(Gtk.Align.CENTER)
+        self.icon.set_margin_start(16)
+        self.overlay.add_overlay(self.icon)
+        self.overlay.set_overlay_pass_through(self.icon, True)
+        self._busy = False
+        self._cb = on_change
+        self.scale.connect("value-changed", self._changed)
+
+    def _changed(self, scale):
+        v = scale.get_value()
+        klass(self.icon, "low", v < 14)
+        if not self._busy:
+            self._cb(int(v))
+
+    def set(self, v):
+        if self.scale.has_grab():
+            return
+        self._busy = True
+        self.scale.set_value(v)
+        klass(self.icon, "low", v < 14)
+        self._busy = False
+
+
+class ArtImage(Gtk.DrawingArea):
+    """Album art, rounded (GTK3 CSS can't clip images)."""
+
+    def __init__(self, size):
+        super().__init__()
+        self.size = size
+        self.pix = None
+        self.set_size_request(size, size)
+        self.connect("draw", self.on_draw)
+
+    def set_file(self, path):
+        try:
+            self.pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, self.size, self.size, False) if path else None
+        except GLib.Error:
+            self.pix = None
+        self.queue_draw()
+
+    def on_draw(self, _w, cr):
+        s, r = self.size, 14
+        cr.new_sub_path()
+        cr.arc(s - r, r, r, -1.5708, 0)
+        cr.arc(s - r, s - r, r, 0, 1.5708)
+        cr.arc(r, s - r, r, 1.5708, 3.1416)
+        cr.arc(r, r, r, 3.1416, 4.7124)
+        cr.close_path()
+        cr.clip()
+        if self.pix:
+            Gdk.cairo_set_source_pixbuf(cr, self.pix, 0, 0)
+        else:
+            rgba = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+            cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.12)
+        cr.paint()
+        return False
+
+
+class Media:
+    """Current MPRIS player: browsers, Spotify, mpv, … via Playerctl."""
+
+    def __init__(self):
+        self.box = Gtk.Box(spacing=12)
+        self.box.get_style_context().add_class("media")
+        self.box.set_no_show_all(True)
+        self.art = ArtImage(64)
+        self.box.pack_start(self.art, False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.app = label("", "media-app")
+        self.title = label("", "media-title")
+        self.artist = label("", "media-artist")
+        for w in (self.app, self.title, self.artist):
+            col.pack_start(w, False, False, 0)
+        ctl = Gtk.Box(spacing=4)
+        self.prog = meter()
+        self.prog.set_hexpand(True)
+        ctl.pack_start(self.prog, True, True, 0)
+        self.prev_b = round_button(I["prev"], lambda: self.call("previous"), "media-btn")
+        self.play_b = round_button(I["play"], lambda: self.call("play_pause"), "media-play")
+        self.next_b = round_button(I["next"], lambda: self.call("next"), "media-btn")
+        for b in (self.prev_b, self.play_b, self.next_b):
+            ctl.pack_start(b, False, False, 0)
+        col.pack_start(ctl, False, False, 4)
+        col.set_hexpand(True)
+        self.box.pack_start(col, True, True, 0)
+        self.player = None
+        self.players = []
+        self.art_url = None
+        self.manager = None
+        if Playerctl:
+            try:
+                self.manager = Playerctl.PlayerManager()
+                self.manager.connect("name-appeared", self.on_name)
+                self.manager.connect("player-vanished", lambda *_: self.pick())
+                for name in self.manager.props.player_names:
+                    self.on_name(self.manager, name)
+            except GLib.Error:
+                self.manager = None
+        self.pick()
+
+    def on_name(self, _m, name):
+        try:
+            p = Playerctl.Player.new_from_name(name)
+        except GLib.Error:
+            return
+        p.connect("playback-status", lambda *_: self.pick())
+        p.connect("metadata", lambda *_: self.pick())
+        self.manager.manage_player(p)
+        self.pick()
+
+    def pick(self):
+        players = list(self.manager.props.players) if self.manager else []
+        playing = [p for p in players if p.props.playback_status == Playerctl.PlaybackStatus.PLAYING]
+        with_meta = [p for p in players if self.meta(p).get("xesam:title")]
+        self.player = (playing or with_meta or [None])[0]
+        self.render()
+
+    @staticmethod
+    def meta(p):
+        try:
+            return p.props.metadata.unpack() if p and p.props.metadata else {}
+        except Exception:
+            return {}
+
+    def call(self, what):
+        if self.player:
+            try:
+                getattr(self.player, what)()
+            except GLib.Error:
+                pass
+
+    def render(self):
+        p = self.player
+        md = self.meta(p)
+        if not p or not md.get("xesam:title"):
+            self.box.hide()
+            return
+        name = (p.props.player_name or "").replace("_", " ")
+        self.app.set_text(name.capitalize())
+        self.title.set_text(md.get("xesam:title", ""))
+        artist = md.get("xesam:artist") or []
+        self.artist.set_text(", ".join(artist) if isinstance(artist, list) else str(artist))
+        playing = p.props.playback_status == Playerctl.PlaybackStatus.PLAYING
+        set_icon(self.play_b.icon, I["pause"] if playing else I["play"])
+        self.prev_b.set_sensitive(bool(p.props.can_go_previous))
+        self.next_b.set_sensitive(bool(p.props.can_go_next))
+        self.load_art(md.get("mpris:artUrl", ""))
+        # The box is no_show_all (hidden until a player shows up), and
+        # show_all() on a no_show_all widget is a no-op — show the children.
+        for c in self.box.get_children():
+            c.show_all()
+        self.box.show()
+        self.tick()
+
+    def tick(self):
+        p = self.player
+        if not p:
+            return
+        length = self.meta(p).get("mpris:length") or 0
+        try:
+            pos = p.get_position()
+        except GLib.Error:
+            pos = 0
+        self.prog.set_visible(bool(length))
+        if length:
+            self.prog.set_fraction(max(0.0, min(1.0, pos / length)))
+
+    def load_art(self, url):
+        if url == self.art_url:
+            return
+        self.art_url = url
+        if url.startswith("file://"):
+            self.art.set_file(urllib.request.url2pathname(url[7:]))
+        elif url.startswith(("http://", "https://")):
+            ART_CACHE.mkdir(parents=True, exist_ok=True)
+            dest = ART_CACHE / hashlib.sha1(url.encode()).hexdigest()
+            if dest.exists():
+                self.art.set_file(str(dest))
+                return
+
+            def fetch():
+                try:
+                    with urllib.request.urlopen(url, timeout=6) as r:
+                        dest.write_bytes(r.read(4 * 1024 * 1024))
+                    GLib.idle_add(lambda: (self.art_url == url and self.art.set_file(str(dest)), False)[1])
+                except Exception:
+                    pass
+            threading.Thread(target=fetch, daemon=True).start()
+        else:
+            self.art.set_file(None)
+
+
+class Control:
+    def __init__(self, card, close):
+        self.close = close
+        self.card = card
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.stack.set_transition_duration(160)
+        self.stack.set_vhomogeneous(False)
+        self.stack.set_hhomogeneous(True)
+        self.stack.set_interpolate_size(True)
+        card.pack_start(self.stack, False, False, 0)
+        self.stack.add_named(self.main_page(), "main")
+        self.stack.add_named(self.wifi_page(), "wifi")
+        self.stack.add_named(self.bt_page(), "bt")
+        self.stack.set_visible_child_name("main")
+        self.refresh()
+        GLib.timeout_add(1000, self.second)
+
+    # ------------------------------------------------------------ main
+    def main_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+
+        top = Gtk.Box()
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.clock = label("", "cc-time")
+        self.date = label("", "cc-date")
+        col.pack_start(self.clock, False, False, 0)
+        col.pack_start(self.date, False, False, 0)
+        top.pack_start(col, False, False, 0)
+        self.bat = label("", "cc-chip", xalign=1.0)
+        self.bat.set_valign(Gtk.Align.START)
+        top.pack_end(self.bat, False, False, 0)
+        page.pack_start(top, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True)
+        self.t_wifi = Tile(I["wifi"], "Wi-Fi", self.toggle_wifi, lambda: self.show("wifi"))
+        self.t_bt = Tile(I["bt"], "Bluetooth", self.toggle_bt, lambda: self.show("bt"))
+        self.t_dark = Tile(I["moon"], "Dark mode", self.toggle_dark)
+        self.t_dnd = Tile(I["dnd"], "Do not disturb", self.toggle_dnd)
+        grid.attach(self.t_wifi.box, 0, 0, 1, 1)
+        grid.attach(self.t_bt.box, 1, 0, 1, 1)
+        grid.attach(self.t_dark.box, 0, 1, 1, 1)
+        grid.attach(self.t_dnd.box, 1, 1, 1, 1)
+        page.pack_start(grid, False, False, 0)
+
+        self.vol = BigSlider(I["vol"], lambda v: run("wpctl", "set-volume", "-l", "1.0",
+                                                     "@DEFAULT_AUDIO_SINK@", f"{v}%"))
+        vrow = Gtk.Box(spacing=8)
+        vrow.pack_start(self.vol.overlay, True, True, 0)
+        self.mute_b = round_button(I["vol"], self.toggle_mute, "slider-btn")
+        self.mute_b.set_valign(Gtk.Align.CENTER)
+        vrow.pack_start(self.mute_b, False, False, 0)
+        page.pack_start(vrow, False, False, 0)
+        self.bright = None
+        if BACKLIGHT:
+            self.bright = BigSlider(I["sun"], lambda v: run("brightnessctl", "-q", "set", f"{max(v, 1)}%"))
+            page.pack_start(self.bright.overlay, False, False, 0)
+
+        self.media = Media()
+        page.pack_start(self.media.box, False, False, 0)
+
+        power = Gtk.Box(homogeneous=True, spacing=4)
+        power.get_style_context().add_class("power")
+        self.confirm = {}
+        acts = [
+            (I["lock"], "Lock", ["hyprlock"], False),
+            (I["moon"], "Sleep", ["systemctl", "suspend"], False),
+            (I["switch_user"], "Switch", ["sh", "-c",
+             "hyprlock & sleep 0.6; gdbus call --system --dest org.freedesktop.DisplayManager "
+             "--object-path /org/freedesktop/DisplayManager/Seat0 "
+             "--method org.freedesktop.DisplayManager.Seat.SwitchToGreeter"], False),
+            (I["logout"], "Sign out", ["sh", "-c",
+             "command -v hyprshutdown >/dev/null && exec hyprshutdown; "
+             "uwsm check is-active >/dev/null 2>&1 && exec uwsm stop; "
+             "exec hyprctl eval 'hl.dispatch(hl.dsp.exit())'"], True),
+            (I["restart"], "Restart", ["systemctl", "reboot"], True),
+            (I["power"], "Power off", ["systemctl", "poweroff"], True),
+        ]
+        for ch, name, cmd, confirm in acts:
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            b = round_button(ch, lambda n=name, c=cmd, cf=confirm: self.power(n, c, cf), "power-btn")
+            b.set_halign(Gtk.Align.CENTER)
+            cap = label(name, "power-cap", xalign=0.5)
+            col.pack_start(b, False, False, 0)
+            col.pack_start(cap, False, False, 0)
+            power.pack_start(col, True, True, 0)
+            self.confirm[name] = (b, cap, None)
+        page.pack_start(power, False, False, 0)
+        return page
+
+    def power(self, name, cmd, needs_confirm):
+        b, cap, timer = self.confirm[name]
+        if needs_confirm and not timer:
+            klass(b, "confirm", True)
+            cap.set_text("Confirm?")
+
+            def reset():
+                klass(b, "confirm", False)
+                cap.set_text(name)
+                self.confirm[name] = (b, cap, None)
+                return False
+            self.confirm[name] = (b, cap, GLib.timeout_add(4000, reset))
+            return
+        if timer:
+            GLib.source_remove(timer)
+        self.close()
+        spawn(*cmd)
+
+    # ---------------------------------------------------------- tiles
+    def toggle_wifi(self):
+        on = run("nmcli", "radio", "wifi").strip() == "enabled"
+        run_async(["nmcli", "radio", "wifi", "off" if on else "on"], lambda *_: self.refresh())
+
+    def toggle_bt(self):
+        on = "Powered: yes" in run("bluetoothctl", "show")
+        run_async(["bluetoothctl", "power", "off" if on else "on"], lambda *_: self.refresh())
+
+    def toggle_dark(self):
+        mode = read(STATE_MODE, "dark")
+        self.t_dark.update(mode != "dark", "Switching…")
+        # theme-toggle restarts waybar and rewrites colors.css; re-style
+        # this popover with the new palette when it's done.
+        run_async([str(Path.home() / ".local/bin/theme-toggle")],
+                  lambda *_: (restyle(), self.refresh()), timeout=60)
+
+    def toggle_dnd(self):
+        run("dunstctl", "set-paused", "toggle")
+        self.refresh()
+
+    def toggle_mute(self):
+        run("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle")
+        self.refresh()
+
+    def show(self, page):
+        self.stack.set_visible_child_name(page)
+        if page == "wifi":
+            self.load_wifi(rescan=False)
+            self.load_wifi(rescan=True)
+        elif page == "bt":
+            self.load_bt()
+
+    # ------------------------------------------------------- refresh
+    def second(self):
+        now = datetime.now()
+        h = now.hour % 12 or 12
+        self.clock.set_text(f"{h}:{now:%M}")
+        self.date.set_text(now.strftime("%A, %-d %B"))
+        self.media.tick()
+        return True
+
+    def refresh(self):
+        self.second()
+        # Wi-Fi
+        radio = run("nmcli", "radio", "wifi").strip() == "enabled"
+        conn = ""
+        for line in run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev").splitlines():
+            f = nm_split(line)
+            if len(f) >= 4 and f[2] == "connected" and f[1] in ("wifi", "ethernet"):
+                conn = f[3] if f[1] == "wifi" else "Ethernet"
+                break
+        self.t_wifi.update(radio and bool(conn), conn or ("Not connected" if radio else "Off"),
+                           I["wifi"] if radio else I["wifi_off"])
+        # Bluetooth
+        show = run("bluetoothctl", "show")
+        powered = "Powered: yes" in show
+        names = []
+        if powered:
+            for line in run("bluetoothctl", "devices", "Connected").splitlines():
+                m = re.match(r"Device \S+ (.+)", line)
+                if m:
+                    names.append(m.group(1))
+        self.t_bt.update(powered, ", ".join(names) if names else ("On" if powered else "Off"),
+                         I["bt_on"] if names else (I["bt"] if powered else I["bt_off"]))
+        # Dark mode / DND
+        dark = read(STATE_MODE, "dark") == "dark"
+        self.t_dark.update(dark, "On" if dark else "Off")
+        dnd = run("dunstctl", "is-paused").strip() == "true"
+        self.t_dnd.update(dnd, "On" if dnd else "Off", I["dnd"] if dnd else I["bell"])
+        # Volume
+        out = run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+        m = re.search(r"Volume: ([\d.]+)", out)
+        muted = "MUTED" in out
+        vol = round(float(m.group(1)) * 100) if m else 0
+        self.vol.set(vol)
+        ch = I["mute"] if muted else (I["vol_low"] if vol < 40 else I["vol"])
+        set_icon(self.vol.icon, ch)
+        set_icon(self.mute_b.icon, I["mute"] if muted else I["vol"])
+        klass(self.mute_b, "active", muted)
+        klass(self.vol.scale, "muted-scale", muted)
+        # Brightness
+        if self.bright:
+            cur = int(read(f"{BACKLIGHT}/brightness", "0") or 0)
+            mx = int(read(f"{BACKLIGHT}/max_brightness", "1") or 1)
+            self.bright.set(round(cur * 100 / mx))
+        # Battery chip
+        b = Battery.BAT
+        if b:
+            cap = read(f"{b}/capacity", "?")
+            chg = read(f"{b}/status", "") == "Charging"
+            self.bat.set_markup(f"<span font_family='{ICON_FONT}'>{I['bat_chg'] if chg else I['bat']}</span>  {cap}%")
+        return True
+
+    # ------------------------------------------------------- sub pages
+    def sub_header(self, page, title, switch_cb):
+        hdr = Gtk.Box(spacing=8)
+        hdr.pack_start(round_button(I["back"], lambda: self.stack.set_visible_child_name("main"),
+                                    "round"), False, False, 0)
+        hdr.pack_start(label(title, "title"), False, False, 0)
+        sw = Gtk.Switch()
+        sw.set_valign(Gtk.Align.CENTER)
+        sw.connect("state-set", switch_cb)
+        hdr.pack_end(sw, False, False, 0)
+        page.pack_start(hdr, False, False, 0)
+        return sw
+
+    def scroller(self, page):
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_propagate_natural_height(True)
+        sc.set_max_content_height(330)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sc.add(box)
+        page.pack_start(sc, False, False, 0)
+        return box
+
+    def wifi_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self._wsw_busy = False
+        self.wifi_sw = self.sub_header(page, "Wi-Fi", self.on_wifi_switch)
+        self.wifi_note = label("", "muted")
+        page.pack_start(self.wifi_note, False, False, 0)
+        self.wifi_list = self.scroller(page)
+        page.pack_start(separator(), False, False, 0)
+        page.pack_start(button(I["settings"], "Network settings",
+                               lambda: (spawn("nm-connection-editor"), self.close())), False, False, 0)
+        self.wifi_err = ""
+        return page
+
+    def on_wifi_switch(self, _sw, state):
+        if not self._wsw_busy:
+            run_async(["nmcli", "radio", "wifi", "on" if state else "off"],
+                      lambda *_: (self.refresh(), self.load_wifi(rescan=False)))
+        return False
+
+    def load_wifi(self, rescan):
+        radio = run("nmcli", "radio", "wifi").strip() == "enabled"
+        self._wsw_busy = True
+        self.wifi_sw.set_active(radio)
+        self._wsw_busy = False
+        if not radio:
+            self.fill_wifi([], "Wi-Fi is off")
+            return
+        if rescan:
+            set_note(self.wifi_note, "Scanning…")
+        cmd = ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list",
+               "--rescan", "yes" if rescan else "no"]
+        run_async(cmd, lambda ok, out: self.parse_wifi(out), timeout=25)
+
+    def parse_wifi(self, out):
+        known = {nm_split(l)[0] for l in run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show").splitlines()
+                 if l.endswith("802-11-wireless")}
+        nets = {}
+        for line in out.splitlines():
+            f = nm_split(line)
+            if len(f) < 4 or not f[1]:
+                continue
+            inuse, ssid, sig, sec = f[0] == "*", f[1], int(f[2] or 0), f[3]
+            if ssid not in nets or inuse or sig > nets[ssid][1]:
+                nets[ssid] = (inuse or (ssid in nets and nets[ssid][0]), sig, sec, ssid in known)
+        rows = sorted(nets.items(), key=lambda kv: (not kv[1][0], not kv[1][3], -kv[1][1]))
+        self.fill_wifi(rows, "" if rows else "No networks found")
+
+    def fill_wifi(self, rows, note):
+        set_note(self.wifi_note, self.wifi_err or note)
+        self.wifi_err = ""
+        for ch in self.wifi_list.get_children():
+            self.wifi_list.remove(ch)
+        for ssid, (active, sig, sec, known) in rows[:20]:
+            wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            b = Gtk.Button()
+            b.set_relief(Gtk.ReliefStyle.NONE)
+            b.get_style_context().add_class("list-row")
+            klass(b, "active", active)
+            r = Gtk.Box(spacing=10)
+            strength = I["wifi"] if sig >= 60 else ("䩤" if sig >= 35 else "䩣")
+            r.pack_start(icon(strength, "row-icon"), False, False, 0)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            col.pack_start(label(ssid, "row-title"), False, False, 0)
+            sub = "Connected" if active else ("Saved" if known else ("Secured" if sec and sec != "--" else "Open"))
+            col.pack_start(label(sub, "row-detail", xalign=0.0), False, False, 0)
+            r.pack_start(col, True, True, 0)
+            if active:
+                r.pack_end(icon(I["tick"], "row-icon"), False, False, 0)
+            elif sec and sec != "--":
+                r.pack_end(icon(I["lock"], "row-lock"), False, False, 0)
+            b.add(r)
+            b.connect("clicked", lambda _b, s=ssid, a=active, k=known, sc=sec, w=wrap:
+                      self.wifi_click(s, a, k, sc, w))
+            wrap.pack_start(b, False, False, 0)
+            self.wifi_list.pack_start(wrap, False, False, 0)
+        self.wifi_list.show_all()
+
+    def wifi_click(self, ssid, active, known, sec, wrap):
+        if active:
+            run_async(["nmcli", "connection", "down", "id", ssid], lambda *_: self.after_wifi())
+            set_note(self.wifi_note, f"Disconnecting from {ssid}…")
+        elif known or not sec or sec == "--":
+            cmd = (["nmcli", "connection", "up", "id", ssid] if known
+                   else ["nmcli", "dev", "wifi", "connect", ssid])
+            set_note(self.wifi_note, f"Connecting to {ssid}…")
+            run_async(cmd, lambda ok, out: self.after_wifi(ok, out), timeout=40)
+        else:  # needs a password: expand an inline entry under the row
+            if len(wrap.get_children()) > 1:
+                return
+            row = Gtk.Box(spacing=8)
+            row.get_style_context().add_class("pw-row")
+            entry = Gtk.Entry()
+            entry.set_visibility(False)
+            entry.set_placeholder_text("Password")
+            entry.set_hexpand(True)
+            go = button(I["chev"], "Join", lambda: None)
+            def join(*_):
+                pw = entry.get_text()
+                if not pw:
+                    return
+                set_note(self.wifi_note, f"Connecting to {ssid}…")
+                run_async(["nmcli", "dev", "wifi", "connect", ssid, "password", pw],
+                          lambda ok, out: self.after_wifi(ok, out), timeout=40)
+            go.connect("clicked", join)
+            entry.connect("activate", join)
+            row.pack_start(entry, True, True, 0)
+            row.pack_start(go, False, False, 0)
+            wrap.pack_start(row, False, False, 0)
+            wrap.show_all()
+            entry.grab_focus()
+
+    def after_wifi(self, ok=True, out=""):
+        if not ok:
+            msg = out.strip().splitlines()[-1] if out.strip() else "Failed"
+            self.wifi_err = re.sub(r"^Error:\s*", "", msg)[:90]
+        self.refresh()
+        self.load_wifi(rescan=False)
+
+    def bt_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self._bsw_busy = False
+        self.bt_sw = self.sub_header(page, "Bluetooth", self.on_bt_switch)
+        self.bt_note = label("", "muted")
+        page.pack_start(self.bt_note, False, False, 0)
+        self.bt_list = self.scroller(page)
+        page.pack_start(separator(), False, False, 0)
+        page.pack_start(button(I["search"], "Pair new device",
+                               lambda: (spawn("blueman-manager"), self.close())), False, False, 0)
+        return page
+
+    def on_bt_switch(self, _sw, state):
+        if not self._bsw_busy:
+            run_async(["bluetoothctl", "power", "on" if state else "off"],
+                      lambda *_: (self.refresh(), self.load_bt()))
+        return False
+
+    BT_ICONS = {"audio-headset": "phones", "audio-headphones": "phones", "audio-card": "speaker",
+                "input-keyboard": "keyboard", "input-mouse": "mouse", "phone": "phone",
+                "computer": "computer", "input-gaming": "gamepad"}
+
+    def load_bt(self):
+        powered = "Powered: yes" in run("bluetoothctl", "show")
+        self._bsw_busy = True
+        self.bt_sw.set_active(powered)
+        self._bsw_busy = False
+        for ch in self.bt_list.get_children():
+            self.bt_list.remove(ch)
+        if not powered:
+            set_note(self.bt_note, "Bluetooth is off")
+            return
+        devs = []
+        for line in run("bluetoothctl", "devices", "Paired").splitlines():
+            m = re.match(r"Device (\S+) (.+)", line)
+            if not m:
+                continue
+            inf = run("bluetoothctl", "info", m.group(1))
+            con = "Connected: yes" in inf
+            bat = re.search(r"Battery Percentage: \S+ \((\d+)\)", inf)
+            ic = re.search(r"Icon: (\S+)", inf)
+            devs.append((m.group(1), m.group(2), con, bat.group(1) if bat else None, ic.group(1) if ic else ""))
+        devs.sort(key=lambda d: (not d[2], d[1].lower()))
+        set_note(self.bt_note, "" if devs else "No paired devices")
+        for mac, name, con, bat, ic in devs:
+            b = Gtk.Button()
+            b.set_relief(Gtk.ReliefStyle.NONE)
+            b.get_style_context().add_class("list-row")
+            klass(b, "active", con)
+            r = Gtk.Box(spacing=10)
+            r.pack_start(icon(I[self.BT_ICONS.get(ic, "bt")], "row-icon"), False, False, 0)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            col.pack_start(label(name, "row-title"), False, False, 0)
+            sub = "Connected" if con else "Not connected"
+            if bat:
+                sub += f" · {bat}%"
+            col.pack_start(label(sub, "row-detail", xalign=0.0), False, False, 0)
+            r.pack_start(col, True, True, 0)
+            if con:
+                r.pack_end(icon(I["tick"], "row-icon"), False, False, 0)
+            b.add(r)
+            b.connect("clicked", lambda _b, m=mac, n=name, c=con: self.bt_click(m, n, c))
+            self.bt_list.pack_start(b, False, False, 0)
+        self.bt_list.show_all()
+
+    def bt_click(self, mac, name, connected):
+        set_note(self.bt_note, f"{'Disconnecting' if connected else 'Connecting'} {name}…")
+
+        def done(ok, out):
+            set_note(self.bt_note, "" if ok else f"Couldn't {'disconnect' if connected else 'connect'} {name}")
+            self.refresh()
+            self.load_bt()
+        run_async(["bluetoothctl", "disconnect" if connected else "connect", mac], done, timeout=20)
+
+
+KINDS = {"control": Control, "sysmon": Sysmon, "network": Network, "bluetooth": Bluetooth,
          "battery": Battery, "sound": Sound, "calendar": Calendar}
-REFRESH = {"sysmon": 2, "network": 2, "bluetooth": 3, "battery": 5, "sound": 2}
+REFRESH = {"control": 3, "sysmon": 2, "network": 2, "bluetooth": 3, "battery": 5, "sound": 2}
 
 
 def css(c):
@@ -707,13 +1435,120 @@ def css(c):
     .today {{
         background-color: {c["primary"]}; color: {c["on_primary"]}; font-weight: 700;
     }}
+    /* ---------------------------------------------- control center */
+    .cc-time {{ font-size: 30px; font-weight: 700; }}
+    .cc-date {{ color: alpha({c["foreground"]}, 0.65); font-weight: 500; }}
+    .cc-chip {{
+        background-color: alpha({c["foreground"]}, 0.08); border-radius: 999px;
+        padding: 5px 11px; font-weight: 700; color: {c["foreground"]};
+    }}
+    .tile {{
+        background-color: alpha({c["foreground"]}, 0.08);
+        border-radius: 22px; min-height: 60px;
+    }}
+    .tile button.tile-main {{ border-radius: 22px; padding: 8px 6px 8px 14px; }}
+    .tile button.tile-chev {{ border-radius: 0 22px 22px 0; padding: 0 12px 0 6px; }}
+    .tile button.tile-main:hover, .tile button.tile-chev:hover {{
+        background-color: alpha({c["foreground"]}, 0.08);
+    }}
+    .tile-icon {{ font-size: 18px; color: {c["foreground"]}; }}
+    .tile-title {{ font-weight: 700; font-size: 12.5px; }}
+    .tile-status {{ font-size: 11px; color: alpha({c["foreground"]}, 0.65); }}
+    .tile.on {{ background-color: {c["primary"]}; }}
+    .tile.on .tile-title, .tile.on .tile-icon, .tile.on .btn-icon {{ color: {c["on_primary"]}; }}
+    .tile.on .tile-status {{ color: alpha({c["on_primary"]}, 0.75); }}
+    .tile.on button.tile-main:hover, .tile.on button.tile-chev:hover {{
+        background-color: alpha({c["on_primary"]}, 0.10);
+    }}
+
+    scale.big trough {{
+        min-height: 44px; border-radius: 22px;
+        background-color: alpha({c["foreground"]}, 0.10);
+    }}
+    scale.big highlight {{ min-height: 44px; border-radius: 22px; background-color: {c["primary"]}; }}
+    scale.big slider {{
+        min-width: 4px; min-height: 24px; margin: 0 -2px 0 -14px; padding: 0;
+        background-color: alpha({c["on_primary"]}, 0.75); background-image: none;
+        border: none; border-radius: 999px; box-shadow: none; outline: none;
+    }}
+    scale.big slider:hover, scale.big slider:active {{ background-color: {c["on_primary"]}; }}
+    scale.big.muted-scale highlight {{ background-color: alpha({c["foreground"]}, 0.30); }}
+    .slider-icon {{ font-size: 17px; color: {c["on_primary"]}; }}
+    .slider-icon.low {{ color: {c["foreground"]}; }}
+    button.slider-btn {{
+        min-width: 44px; min-height: 44px; padding: 0;
+        background-color: alpha({c["foreground"]}, 0.08);
+    }}
+    button.slider-btn.active {{ background-color: {c["primary"]}; }}
+    button.slider-btn.active .btn-icon {{ color: {c["on_primary"]}; }}
+    button.slider-btn:hover {{ background-color: alpha({c["primary"]}, 0.22); }}
+
+    .media {{
+        background-color: alpha({c["foreground"]}, 0.08);
+        border-radius: 22px; padding: 12px; color: {c["foreground"]};
+    }}
+    .media-app {{
+        font-size: 10px; font-weight: 700; letter-spacing: 1px; color: {c["primary"]};
+    }}
+    .media-title {{ font-weight: 700; font-size: 13px; }}
+    .media-artist {{ font-size: 11.5px; color: alpha({c["foreground"]}, 0.65); }}
+    button.media-btn {{ min-width: 30px; min-height: 30px; padding: 0; }}
+    button.media-btn:hover {{ background-color: alpha({c["foreground"]}, 0.10); }}
+    button.media-play {{
+        min-width: 34px; min-height: 34px; padding: 0; background-color: {c["primary"]};
+    }}
+    button.media-play .btn-icon {{ color: {c["on_primary"]}; }}
+    .media button:disabled .btn-icon {{ color: alpha({c["foreground"]}, 0.3); }}
+
+    .power {{ margin-top: 2px; }}
+    button.power-btn {{
+        min-width: 44px; min-height: 44px; padding: 0;
+        background-color: alpha({c["foreground"]}, 0.08);
+    }}
+    button.power-btn .btn-icon {{ color: {c["foreground"]}; font-size: 16px; }}
+    button.power-btn:hover {{ background-color: alpha({c["primary"]}, 0.22); }}
+    button.power-btn.confirm {{ background-color: #e05555; }}
+    button.power-btn.confirm .btn-icon {{ color: #ffffff; }}
+    .power-cap {{ font-size: 10px; color: alpha({c["foreground"]}, 0.65); }}
+
+    button.list-row {{ border-radius: 14px; padding: 8px 10px; }}
+    button.list-row:hover {{ background-color: alpha({c["foreground"]}, 0.07); }}
+    button.list-row.active {{ background-color: alpha({c["primary"]}, 0.18); }}
+    .row-lock {{ font-size: 13px; color: alpha({c["foreground"]}, 0.45); }}
+    .pw-row {{ padding: 6px 4px 4px 4px; }}
+    entry {{
+        background-color: alpha({c["foreground"]}, 0.08); color: {c["foreground"]};
+        border: 1px solid alpha({c["foreground"]}, 0.12); border-radius: 999px;
+        padding: 6px 12px; box-shadow: none;
+    }}
+    entry:focus {{ border-color: {c["primary"]}; }}
+    scrollbar {{ background: transparent; border: none; }}
+    scrollbar slider {{
+        min-width: 4px; border-radius: 999px; background-color: alpha({c["foreground"]}, 0.25);
+    }}
     """
 
 
+_PROVIDER = None
+
+
+def restyle():
+    """(Re)apply the CSS from the current colors.css — also after a theme
+    switch made from the control center while it's open."""
+    global _PROVIDER
+    screen = Gdk.Screen.get_default()
+    if _PROVIDER:
+        Gtk.StyleContext.remove_provider_for_screen(screen, _PROVIDER)
+    _PROVIDER = Gtk.CssProvider()
+    _PROVIDER.load_from_data(css(theme_colors()).encode())
+    Gtk.StyleContext.add_provider_for_screen(screen, _PROVIDER, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in KINDS:
-        sys.exit(f"usage: {Path(sys.argv[0]).name} {{{'|'.join(KINDS)}}}")
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in KINDS:
+        sys.exit(f"usage: {Path(sys.argv[0]).name} {{{'|'.join(KINDS)}}} [page]")
     kind = sys.argv[1]
+    page = sys.argv[2] if len(sys.argv) == 3 else None  # control: wifi | bt
     if not take_over(kind):
         return  # same module clicked again: that was a close
 
@@ -723,7 +1558,8 @@ def main():
 
     win = Gtk.Window()
     win.set_resizable(False)
-    win.set_size_request(WIDTH, -1)
+    width = WIDTHS.get(kind, WIDTH)
+    win.set_size_request(width, -1)
     win.set_app_paintable(True)
     screen = win.get_screen()
     visual = screen.get_rgba_visual()
@@ -741,8 +1577,8 @@ def main():
     # Center under the click (pointer x), clamped to the screen edge.
     mon = Gdk.Display.get_default().get_monitor(0)
     sw = mon.get_geometry().width if mon else 1920
-    right = 8 if px is None else sw - px - WIDTH // 2
-    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, max(8, min(right, sw - WIDTH - 8)))
+    right = 8 if px is None or kind == "control" else sw - px - width // 2
+    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, max(8, min(right, sw - width - 8)))
 
     card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
     card.get_style_context().add_class("card")
@@ -765,10 +1601,7 @@ def main():
 
     view = KINDS[kind](card, close)
 
-    prov = Gtk.CssProvider()
-    prov.load_from_data(css(theme_colors()).encode())
-    Gtk.StyleContext.add_provider_for_screen(
-        Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    restyle()
 
     def activity(*_):
         state["last_activity"] = time.monotonic()
@@ -824,6 +1657,9 @@ def main():
     GLib.timeout_add_seconds(5, watchdog)
 
     win.show_all()
+    # After show_all: a Gtk.Stack won't switch to a child that isn't shown.
+    if page and hasattr(view, "show"):
+        GLib.idle_add(lambda: (view.show(page), False)[1])
     Gtk.main()
 
 

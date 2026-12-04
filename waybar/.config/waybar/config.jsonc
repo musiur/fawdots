@@ -8,8 +8,8 @@
 	"margin-right": 0,
 
 	"modules-left": ["hyprland/workspaces", "hyprland/window"],
-	"modules-center": [],
-	"modules-right": ["network", "tray", "image#sysmon", "bluetooth", "battery", "pulseaudio", "custom/clock"],
+	"modules-center": ["custom/cava"],
+	"modules-right": ["network", "tray", "image#sysmon", "bluetooth", "battery", "pulseaudio", "custom/clock", "custom/control"],
 
 	"hyprland/workspaces": {
 		"format": "{name}",
@@ -43,20 +43,24 @@
 	},
 
 	"network": {
-		"format-wifi": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㭚</span>{bandwidthDownBytes} <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㮆</span>{bandwidthUpBytes}  <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䩔</span> {essid}",
-		"format-ethernet": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䕀</span> Wired  <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㭚</span>{bandwidthDownBytes} <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㮆</span>{bandwidthUpBytes}",
-		"format-disconnected": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䩚</span> Disconnected",
+		"format-wifi": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㭚</span>{bandwidthDownBytes} <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㮆</span>{bandwidthUpBytes}  <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䩔</span>",
+		"format-ethernet": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䕀</span>  <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㭚</span>{bandwidthDownBytes} <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㮆</span>{bandwidthUpBytes}",
+		"format-disconnected": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䩚</span>",
 		"interval": 3,
 		"tooltip": false,
 		"on-click": "~/.local/bin/waybar-popover network",
 		"on-click-right": "nm-connection-editor"
 	},
 
+	// Off: crossed out. On, nothing connected: plain rune. Connected: rune
+	// in a circle, accent-colored (style.css).
 	"bluetooth": {
 		"format": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱌</span>",
+		"format-on": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱌</span>",
+		"format-off": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱉</span>",
 		"format-disabled": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱉</span>",
-		"format-connected": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱌</span>",
-		"font-size": 12,
+		"format-no-controller": "",
+		"format-connected": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱈</span>",
 		"tooltip": false,
 		"on-click": "~/.local/bin/waybar-popover bluetooth",
 		"on-click-right": "blueman-manager"
@@ -77,7 +81,7 @@
 
 	"pulseaudio": {
 		"format": "{icon}",
-		"format-muted": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨓</span>",
+		"format-muted": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨕</span>",
 		"format-icons": {
 			"default": ["<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨑</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨐</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨐</span>"]
 		},
@@ -86,6 +90,23 @@
 		"on-click": "~/.local/bin/waybar-popover sound",
 		"on-click-middle": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
 		"on-click-right": "pavucontrol"
+	},
+
+	// Live audio bars while anything plays; hidden (empty text) otherwise.
+	// One long-running process; captures audio only during playback.
+	"custom/cava": {
+		"exec": "~/.local/bin/waybar-cava",
+		"return-type": "json",
+		"restart-interval": 5,
+		"tooltip": false,
+		"on-click": "playerctl play-pause"
+	},
+
+	// Control center (Android-style quick settings): waybar-popover control.
+	"custom/control": {
+		"format": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䛅</span>",
+		"tooltip": false,
+		"on-click": "~/.local/bin/waybar-popover control"
 	},
 
 	"custom/clock": {

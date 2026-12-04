@@ -44,7 +44,8 @@ window#waybar.top {
 #bluetooth,
 #battery,
 #pulseaudio,
-#custom-clock {
+#custom-clock,
+#custom-control {
 	padding: 0 8px;
 	font-weight: 600;
 }
@@ -120,4 +121,32 @@ window#waybar.top {
 /* Stacked CPU/GPU/RAM rounded bars: an SVG drawn by waybar-sysmon. */
 #image.sysmon {
 	padding: 0 8px;
+}
+
+/* Audio bars (waybar-cava): block glyphs in a monospace face so every bar
+   is the same width; accent-colored, a touch translucent. */
+#custom-cava {
+	font-family: "AdwaitaMono Nerd Font", monospace;
+	font-size: 14px;
+	letter-spacing: 1px;
+	color: alpha(@primary, 0.9);
+	padding: 0 8px;
+}
+
+/* State colors: connected Bluetooth in the accent, off/muted dimmed. */
+#bluetooth.connected {
+	color: @primary;
+}
+#bluetooth.off,
+#bluetooth.disabled,
+#pulseaudio.muted {
+	color: alpha(@foreground, 0.5);
+}
+
+/* Control center trigger: last item, a little breathing room on the right. */
+#custom-control {
+	padding: 0 12px 0 8px;
+}
+#custom-control:hover {
+	color: @primary;
 }

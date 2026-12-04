@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Live audio bars for waybar's centre (custom/cava, continuous exec).
+
+cava-like spectrum without cava: while an app is actually playing, capture
+the default sink's monitor with parec, FFT it into log-spaced bands and
+print a line of block glyphs (▁▂▃▄▅▆▇█) ~25 times a second as waybar JSON.
+When nothing is playing it prints an empty text (waybar hides the module)
+and captures nothing — idle cost is one `pactl` call per second.
+
+Bars are auto-gained (a slowly decaying peak, like cava's autosens), so
+quiet and loud tracks both fill the bar, and the master volume doesn't
+change their height.
+"""
+import json
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+BARS = 14
+RATE = 22050             # plenty for the 40 Hz – 10 kHz we draw
+FPS = 25
+HOP = RATE // FPS        # new samples per frame
+WIN = 1024               # FFT window
+LOW, HIGH = 40.0, 10000.0
+GLYPHS = "▁▂▃▄▅▆▇█"
+SILENT_AFTER = 1.5       # s of near-silence before hiding
+CHECK_EVERY = 1.0        # s between "is anything playing?" checks
+
+
+def emit(text, cls):
+    sys.stdout.write(json.dumps({"text": text, "class": cls}) + "\n")
+    sys.stdout.flush()
+
+
+def playing():
+    """True if any playback stream is running (not corked/paused)."""
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
+                             capture_output=True, text=True, timeout=2).stdout
+        return any(not s.get("corked", False) for s in json.loads(out or "[]"))
+    except Exception:
+        return False
+
+
+# Log-spaced band edges -> FFT bin ranges (each band at least one bin).
+freqs = np.fft.rfftfreq(WIN, 1 / RATE)
+edges = np.geomspace(LOW, HIGH, BARS + 1)
+bands = []
+for lo, hi in zip(edges[:-1], edges[1:]):
+    idx = np.where((freqs >= lo) & (freqs < hi))[0]
+    if idx.size == 0:
+        idx = np.array([np.argmin(np.abs(freqs - (lo + hi) / 2))])
+    bands.append((idx[0], idx[-1] + 1))
+window = np.hanning(WIN).astype(np.float32)
+# Tilt up the highs a little: music energy falls off with frequency.
+tilt = np.linspace(1.0, 2.2, BARS)
+
+
+def capture():
+    """Stream bars until playback stops. Returns when idle again."""
+    proc = subprocess.Popen(
+        ["parec", "--device=@DEFAULT_MONITOR@", "--format=s16le",
+         f"--rate={RATE}", "--channels=1", "--latency-msec=20", "--raw",
+         "--client-name=waybar-cava"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    buf = np.zeros(WIN, dtype=np.float32)
+    shown = np.zeros(BARS)
+    peak = 1e-3
+    last_sound = time.monotonic()
+    last_check = time.monotonic()
+    visible = False
+    try:
+        while True:
+            raw = proc.stdout.read(HOP * 2)
+            if not raw or len(raw) < HOP * 2:
+                break
+            new = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            buf = np.concatenate((buf[HOP:], new)) if HOP < WIN else new[-WIN:]
+
+            spec = np.abs(np.fft.rfft(buf * window))
+            mags = np.array([spec[a:b].mean() for a, b in bands]) * tilt
+            vals = np.sqrt(mags)                      # gentler than linear
+
+            now = time.monotonic()
+            top = vals.max()
+            peak = max(top, peak * 0.995, 1e-3)       # autosens, slow decay
+            level = np.clip(vals / peak, 0, 1)
+            # fast rise, gravity-like fall
+            shown = np.where(level > shown, level, np.maximum(level, shown - 0.08))
+
+            if np.abs(new).max() > 1e-4:  # tiny: capture is post-volume
+                last_sound = now
+            if now - last_sound > SILENT_AFTER:
+                if visible:
+                    emit("", "idle")
+                    visible = False
+                shown[:] = 0
+            else:
+                text = "".join(GLYPHS[min(int(v * len(GLYPHS)), len(GLYPHS) - 1)] for v in shown)
+                emit(text, "playing")
+                visible = True
+
+            if now - last_check > CHECK_EVERY:
+                last_check = now
+                if not playing():
+                    break
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    emit("", "idle")
+
+
+def main():
+    emit("", "idle")
+    while True:
+        if playing():
+            capture()
+        time.sleep(CHECK_EVERY)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass

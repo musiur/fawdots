@@ -23,6 +23,11 @@ fi
 mode="dark"
 [ -f "$MODE_FILE" ] && mode="$(cat "$MODE_FILE")"
 
+# Remember the wallpaper per mode, so switching modes back and forth
+# (theme-toggle → wallpaper-for-mode) returns to the one used last time.
+mkdir -p "$(dirname "$MODE_FILE")"
+printf '%s\n' "$wallpaper" >"$(dirname "$MODE_FILE")/wallpaper-$mode"
+
 matugen image "$wallpaper" --config "$HOME/.config/matugen/config.toml" --prefer saturation --mode "$mode"
 
 # Stock GTK3 Adwaita's dark-mode support is largely unmaintained now that

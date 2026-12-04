@@ -59,7 +59,7 @@ PACMAN_PKGS=(stow swaybg hypridle hyprlock pipewire-pulse wireplumber grim slurp
 	bluez-utils blueman pavucontrol ttf-nerd-fonts-symbols ttf-adwaitamono-nerd dunst matugen discord
 	kitty adwaita-fonts adw-gtk-theme nautilus polkit-kde-agent cliphist swayosd hyprpicker
 	wf-recorder hyprlauncher playerctl brightnessctl xdg-desktop-portal
-	xdg-desktop-portal-hyprland xdg-desktop-portal-gtk python-gobject gtk3 gtk-layer-shell
+	xdg-desktop-portal-hyprland xdg-desktop-portal-gtk python-gobject python-numpy gtk3 gtk-layer-shell
 	ttf-ubuntu-font-family ttf-ubuntu-nerd imagemagick zsh zsh-autosuggestions zsh-syntax-highlighting
 	less btop sddm plymouth)
 AUR_PKGS=(waypaper nwg-launchers oh-my-zsh-git neofetch mpvpaper brave-bin visual-studio-code-bin)
@@ -109,13 +109,20 @@ for pkg in */; do
 done
 
 chmod +x ~/.local/bin/matugen-apply ~/.local/bin/theme-toggle ~/.local/bin/record-toggle \
-	~/.local/bin/hypr-monitor ~/.local/bin/waybar-clock ~/.local/bin/waybar-calendar ~/.local/bin/waybar-sysmon ~/.local/bin/waybar-popover ~/.local/bin/sddm-theme-sync \
-	~/.local/bin/nwggrid-launch ~/.local/bin/neofetch-sticker ~/.local/bin/keybinds-help
+	~/.local/bin/hypr-monitor ~/.local/bin/waybar-clock ~/.local/bin/waybar-calendar ~/.local/bin/waybar-sysmon ~/.local/bin/waybar-cava ~/.local/bin/waybar-popover ~/.local/bin/sddm-theme-sync \
+	~/.local/bin/nwggrid-launch ~/.local/bin/neofetch-sticker ~/.local/bin/keybinds-help \
+	~/.local/bin/wallpaper-for-mode ~/.local/bin/app-theme-setup
 
 step "Refreshing font cache (bundled Hugeicons font from the fonts package)"
 # fonts/ ships hgi-stroke-rounded-bold.ttf: Hugeicons' free stroke-rounded
 # icon font (MIT), outlines widened +1.2% em by scripts/.local/bin/hugeicons-embolden.
 fc-cache -f "$HOME/.local/share/fonts" >/dev/null
+
+step "Making apps follow light/dark mode (VS Code, btop)"
+# VS Code: window.autoDetectColorScheme (follows the portal color-scheme that
+# theme-toggle sets). btop: the matugen-generated theme. Idempotent; only
+# those keys are touched. vim follows via the vim/ package's .vimrc.
+~/.local/bin/app-theme-setup || true
 
 step "Hiding blueman-applet's tray icon (waybar's bluetooth module covers it)"
 # The applet must keep running (it's the BlueZ pairing agent) — this only
