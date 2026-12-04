@@ -38,3 +38,7 @@ else
 fi
 sed -i "s/^gtk-theme=.*/gtk-theme=$gtk3_theme/" "$HOME/.config/gtk-3.0/settings.ini"
 command -v gsettings >/dev/null 2>&1 && gsettings set org.gnome.desktop.interface gtk-theme "$gtk3_theme" 2>/dev/null || true
+
+# Login screen (fawdots SDDM theme): push the wallpaper + new colors to the
+# greeter-readable data dir. No-op if the theme isn't installed; never fatal.
+"$HOME/.local/bin/sddm-theme-sync" "$wallpaper" || true

@@ -68,6 +68,7 @@ hl.on("hyprland.start", function ()
     hl.exec_cmd("hypridle")
     -- blueman-applet registers the BlueZ pairing agent (PIN/passkey prompts);
     -- without it, blueman-manager can see devices but pairing silently fails.
+    -- Its tray icon is hidden via gsettings (see install.sh), not by not running it.
     hl.exec_cmd("blueman-applet")
     -- Without a polkit agent running, privileged GUI actions (NetworkManager
     -- system connections, disk mounting, etc.) fail with no password prompt.
@@ -118,10 +119,10 @@ hl.env("HYPRCURSOR_SIZE", "24")
 -- Refer to https://wiki.hypr.land/Configuring/Basics/Variables/
 hl.config({
     general = {
-        gaps_in  = 4,
-        gaps_out = 8,
+        gaps_in  = 0,
+        gaps_out = 0,
 
-        border_size = 2,
+        border_size = 0,
 
         col = {
             active_border   = colors.active_border,
@@ -138,8 +139,8 @@ hl.config({
     },
 
     decoration = {
-        rounding       = 10,
-        rounding_power = 1,
+        rounding       = 0,
+        rounding_power = 2,
 
         -- Change transparency of focused and unfocused windows
         active_opacity   = 0.9,
@@ -301,10 +302,10 @@ hl.bind(mainMod .. " + SHIFT + C", hl.dsp.exec_cmd("hyprpicker -a -n"))
 hl.bind(mainMod .. " + SHIFT + R", hl.dsp.exec_cmd("~/.local/bin/record-toggle"))
 hl.bind(mainMod .. " + SHIFT + M", hl.dsp.exec_cmd("~/.local/bin/hypr-monitor"))
 hl.bind(mainMod .. " + SHIFT + W", hl.dsp.exec_cmd("killall waybar; waybar"))
--- Unconditional escape hatch for the waybar-calendar popup (see that
--- script's SAFETY note) — force-kills it regardless of internal state,
--- independent of whatever GTK/layer-shell is doing.
-hl.bind(mainMod .. " + SHIFT + Escape", hl.dsp.exec_cmd("pkill -9 -f waybar-calendar; rm -f ~/.local/state/fawdots/waybar-calendar.pid"))
+-- Unconditional escape hatch for waybar's popovers, calendar included (see
+-- waybar-popover's SAFETY note) — force-kills them regardless of internal
+-- state, independent of whatever GTK/layer-shell is doing.
+hl.bind(mainMod .. " + SHIFT + Escape", hl.dsp.exec_cmd("pkill -9 -f waybar-popover; rm -f ~/.local/state/fawdots/waybar-popover.pid"))
 hl.bind(mainMod .. " + slash", hl.dsp.exec_cmd("kitty --class fawdots-keybinds --title 'fawdots keybinds' -e ~/.local/bin/keybinds-help"))
 hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(fileManager))
 hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
@@ -410,14 +411,25 @@ hl.layer_rule({
     ignore_alpha = 0.1,
 })
 
--- Same frosted-glass treatment for the calendar popup. Separate rule,
--- separate namespace (not "^waybar$") on purpose — see waybar-calendar's
--- own comments on why the blur rule bleeding across unrelated popups
--- caused a ghosting bug once already. This window has no box-shadow of
--- its own, so blur alone is safe here.
+-- Same frosted-glass treatment for waybar's click popovers (calendar,
+-- sysmon, network, bluetooth, battery, sound — scripts/waybar-popover).
+-- Same global decoration.blur settings as windows and the bar. Separate
+-- rule and namespace (not "^waybar$") on purpose: the waybar rule bleeding
+-- onto unrelated popups caused a ghosting bug once already. No box-shadow
+-- on these surfaces, so blur + ignore_alpha (clean rounded corners) is safe.
 hl.layer_rule({
-    name  = "blur-waybar-calendar",
-    match = { namespace = "^waybar-calendar$" },
+    name  = "blur-waybar-popover",
+    match = { namespace = "^waybar-popover$" },
+    blur = true,
+    ignore_alpha = 0.1,
+})
+
+-- Frosted notifications (dunst's layer namespace is "notifications").
+-- Same blur as windows/bar/popovers; ignore_alpha keeps the rounded corners
+-- clean. Colors come from matugen (dunstrc.d/50-colors.conf).
+hl.layer_rule({
+    name  = "blur-notifications",
+    match = { namespace = "^notifications$" },
     blur = true,
     ignore_alpha = 0.1,
 })

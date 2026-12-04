@@ -54,7 +54,7 @@ PACMAN_PKGS=(stow swaybg hypridle hyprlock pipewire-pulse wireplumber grim slurp
 	wf-recorder hyprlauncher playerctl brightnessctl xdg-desktop-portal
 	xdg-desktop-portal-hyprland xdg-desktop-portal-gtk python-gobject gtk3 gtk-layer-shell
 	ttf-ubuntu-font-family ttf-ubuntu-nerd imagemagick zsh zsh-autosuggestions zsh-syntax-highlighting
-	less)
+	less btop sddm)
 AUR_PKGS=(waypaper nwg-launchers oh-my-zsh-git neofetch mpvpaper brave-bin visual-studio-code-bin)
 
 step "Installing pacman packages"
@@ -82,6 +82,8 @@ step "Stowing packages into \$HOME"
 for pkg in */; do
 	pkg="${pkg%/}"
 	[[ "$pkg" == ".git" ]] && continue
+	# system/ holds root-level files (SDDM theme), installed separately below.
+	[[ "$pkg" == "system" ]] && continue
 	if stow --restow --target="$HOME" "$pkg"; then
 		printf '    %sstowed %s%s\n' "$c_green" "$pkg" "$c_reset"
 	else
@@ -100,8 +102,24 @@ for pkg in */; do
 done
 
 chmod +x ~/.local/bin/matugen-apply ~/.local/bin/theme-toggle ~/.local/bin/record-toggle \
-	~/.local/bin/hypr-monitor ~/.local/bin/waybar-clock ~/.local/bin/waybar-calendar \
+	~/.local/bin/hypr-monitor ~/.local/bin/waybar-clock ~/.local/bin/waybar-calendar ~/.local/bin/waybar-sysmon ~/.local/bin/waybar-popover ~/.local/bin/sddm-theme-sync \
 	~/.local/bin/nwggrid-launch ~/.local/bin/neofetch-sticker ~/.local/bin/keybinds-help
+
+step "Refreshing font cache (bundled Hugeicons font from the fonts package)"
+# fonts/ ships hgi-stroke-rounded-bold.ttf: Hugeicons' free stroke-rounded
+# icon font (MIT), outlines widened +1.2% em by scripts/.local/bin/hugeicons-embolden.
+fc-cache -f "$HOME/.local/share/fonts" >/dev/null
+
+step "Hiding blueman-applet's tray icon (waybar's bluetooth module covers it)"
+# The applet must keep running (it's the BlueZ pairing agent) — this only
+# disables its StatusNotifierItem plugin. Syntax is "!Plugin", not "-Plugin".
+gsettings set org.blueman.general plugin-list "['!StatusNotifierItem']" || true
+
+if command -v sddm >/dev/null 2>&1; then
+	step "Installing the fawdots SDDM login theme"
+	note "theme -> /usr/share/sddm/themes/fawdots, data -> /var/lib/fawdots-sddm"
+	./system/sddm/install.sh
+fi
 
 step "Setting up XDG user directories (~/Pictures, ~/Downloads, etc.)"
 xdg-user-dirs-update

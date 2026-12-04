@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# Waybar image module: a live stack of three rounded progress bars
+# (CPU / GPU / RAM, top to bottom). Details live in the click popover
+# (waybar-popover sysmon), not a tooltip.
+#
+# Pango (custom modules) can't round anything, so the panel bars are an SVG
+# of pill-shaped rects shown by waybar's `image` module, which re-runs this
+# script every `interval`. Output contract for that module: line 1 is the
+# image path (a line 2 would be its tooltip; disabled in config.jsonc).
+#
+# One run per tick, so CPU % is computed against the /proc/stat sample saved
+# by the previous run in $XDG_RUNTIME_DIR. Colors come from the
+# matugen-generated waybar colors.css, re-read every run.
+import glob
+import os
+import re
+import time
+from pathlib import Path
+
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+STATE = RUNTIME / "fawdots-sysmon.state"
+SVG = RUNTIME / "fawdots-sysmon.svg"
+# Panel geometry (px at scale 1; waybar "size" must equal BAR_W).
+BAR_W, BAR_H, BAR_GAP = 28, 3, 3
+COLORS_CSS = Path.home() / ".config/waybar/colors.css"
+
+
+def read(path, default=None):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return default
+
+
+def gpu_busy():
+    for p in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"):
+        v = read(p)
+        if v and v.isdigit():
+            return int(v)
+    return None
+
+
+def cpu_times():
+    f = read("/proc/stat", "").splitlines()[0].split()[1:]
+    vals = list(map(int, f))
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    return sum(vals), idle
+
+
+def mem():
+    info = {}
+    for line in read("/proc/meminfo", "").splitlines():
+        k, v = line.split(":", 1)
+        info[k] = int(v.split()[0])
+    total, avail = info.get("MemTotal", 1), info.get("MemAvailable", 0)
+    used = total - avail
+    return used * 100 / total, used / 1048576, total / 1048576
+
+
+def colors():
+    pal = {"primary": "#acc7ff", "foreground": "#e1e2e9", "surface": "#1d2024",
+           "on_surface_variant": "#c4c6d0", "outline": "#44474e"}
+    css = read(COLORS_CSS, "") or ""
+    for name, value in re.findall(r"@define-color (\w+) (#[0-9a-fA-F]+);", css):
+        pal[name] = value
+    return pal
+
+
+def level_color(p, primary):
+    # Accent normally; warm when high so a pegged bar reads at a glance.
+    if p >= 90:
+        return "#e05555"
+    if p >= 75:
+        return "#f5a623"
+    return primary
+
+
+def cpu_percent():
+    total, idle = cpu_times()
+    try:
+        pt, pi = map(int, STATE.read_text().split())
+    except (OSError, ValueError):
+        pt, pi = total, idle
+        time.sleep(0.2)
+        total, idle = cpu_times()
+    STATE.write_text(f"{total} {idle}")
+    dt, di = total - pt, idle - pi
+    return 100 * (dt - di) / dt if dt > 0 else 0
+
+
+def svg(values, primary, fg):
+    h = 3 * BAR_H + 2 * BAR_GAP
+    r = BAR_H / 2
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{BAR_W}" height="{h}">']
+    for i, p in enumerate(values):
+        y = i * (BAR_H + BAR_GAP)
+        p = max(0, min(100, p or 0))
+        w = BAR_W * p / 100
+        if p > 0:
+            w = max(w, BAR_H)  # never narrower than one round cap
+        parts.append(f'<rect x="0" y="{y}" width="{BAR_W}" height="{BAR_H}" rx="{r}" fill="{fg}" fill-opacity="0.22"/>')
+        if w:
+            parts.append(f'<rect x="0" y="{y}" width="{w:.2f}" height="{BAR_H}" rx="{r}" fill="{level_color(p, primary)}"/>')
+    parts.append("</svg>")
+    tmp = SVG.with_suffix(".tmp")
+    tmp.write_text("".join(parts))
+    tmp.replace(SVG)  # atomic: waybar never reads a half-written file
+
+
+def main():
+    cpu = cpu_percent()
+    gpu = gpu_busy() or 0
+    ram_p, ram_used, ram_total = mem()
+    pal = colors()
+    primary, fg = pal["primary"], pal["foreground"]
+
+    svg((cpu, gpu, ram_p), primary, fg)
+
+    print(SVG)
+
+if __name__ == "__main__":
+    main()

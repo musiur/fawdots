@@ -8,22 +8,25 @@
 	min-height: 0;
 }
 
-/* Monospace so the custom-clock tooltip's hand-built calendar grid
-   stays aligned — cal-style output relies on fixed character widths,
-   which "Adwaita Sans" (proportional) breaks. Fully opaque background
-   (no alpha()) and no box-shadow: GTK tooltip popups share waybar's
-   layer-shell namespace, so the `blur` layerrule in hyprland.lua
-   bleeds onto them too — combined with GTK/Adwaita's default tooltip
-   box-shadow, transparent areas showed whatever was behind as a
-   blurred "ghost" panel. An opaque background gives the blur nothing
-   to show through. */
-/*tooltip {
-	font-family: "Adwaita Mono", monospace;
-	background-color: @background;
-	color: @foreground;
+/* Tooltips: a rounded, slightly translucent card. GTK tooltips are popups
+   of waybar's layer surface, so hyprland.lua's waybar blur rule frosts them
+   too; ignore_alpha = 0.1 there keeps the transparent rounded corners (and
+   the removed default box-shadow) from showing a blurred "ghost" panel. */
+tooltip {
+	background-color: alpha(@surface, 0.97);
+	border: 1px solid alpha(@outline, 0.7);
+	border-radius: 14px;
 	box-shadow: none;
-	border: 1px solid alpha(@foreground, 0.1);
-}*/
+	padding: 0;
+}
+
+tooltip label {
+	color: @foreground;
+	font-family: "Ubuntu", sans-serif;
+	font-size: 12px;
+	font-weight: 400;
+	padding: 10px 14px;
+}
 
 window#waybar {
 	background-color: alpha(@background, 0.45);
@@ -37,9 +40,7 @@ window#waybar.top {
 #workspaces,
 #window,
 #tray,
-#temperature,
 #network,
-#memory,
 #bluetooth,
 #battery,
 #pulseaudio,
@@ -48,23 +49,48 @@ window#waybar.top {
 	font-weight: 600;
 }
 
+/* Numbered circles: fixed square + 50% radius. Outlined when inactive,
+   filled with the accent when active (text in @background for contrast). */
 #workspaces button {
-	padding: 0 4px;
+	/* Height comes from the 32px bar minus the 6px vertical margins (GTK
+	   stretches buttons to the bar height, so min-height alone gives ovals). */
+	min-width: 18px;
+	min-height: 0;
+	padding: 0;
+	margin: 6px 2px;
 	background: transparent;
-	color: alpha(@foreground, 0.35);
-	border: none;
+	color: alpha(@foreground, 0.6);
+	border: 1.2px solid alpha(@foreground, 0.3);
 	box-shadow: none;
-	border-radius: 0;
-	min-width: 0;
+	border-radius: 50%;
+}
+
+/* Size must target the label: the global `* { font-size }` rule matches the
+   label directly, so a font-size on the button never reaches the number. */
+#workspaces button label {
+	font-size: 10px;
+	font-weight: 700;
 }
 
 #workspaces button.active {
-	color: @primary;
+	background: @primary;
+	border-color: @primary;
+	color: @background;
+}
+
+#workspaces button.urgent {
+	border-color: #e05555;
+	color: #e05555;
 }
 
 #workspaces button:hover {
-	background: transparent;
+	background: alpha(@primary, 0.2);
+	border-color: @primary;
 	box-shadow: none;
+}
+
+#workspaces button.active:hover {
+	background: @primary;
 }
 
 #window {
@@ -72,9 +98,7 @@ window#waybar.top {
 	padding-left: 12px;
 }
 
-#temperature,
 #network,
-#memory,
 #bluetooth,
 #pulseaudio,
 #battery {
@@ -85,11 +109,15 @@ window#waybar.top {
 	color: #f5a623;
 }
 
-#battery.critical,
-#temperature.critical {
+#battery.critical {
 	color: #e05555;
 }
 
 #battery.charging {
 	color: @primary;
+}
+
+/* Stacked CPU/GPU/RAM rounded bars: an SVG drawn by waybar-sysmon. */
+#image.sysmon {
+	padding: 0 8px;
 }

@@ -13,3 +13,4 @@ waybar/.config/waybar/colors.css
 # individually here rather than the whole dir, and this build artifact
 # physically lands inside the repo like colors.css above.
 neofetch/.config/neofetch/stickers.png
+dunst/.config/dunst/dunstrc.d/

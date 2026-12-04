@@ -3,10 +3,29 @@
 # equally-dominant colors and no preference is given.
 fallback_color = "#7f7fff"
 
+# Fixed ANSI hues for the terminal, harmonized (hue-shifted toward the
+# wallpaper's primary) and run through Material's tonal palettes, so every
+# one lands at a tone guaranteed readable on the background in both dark
+# and light mode. Replaces matugen's base16 output for kitty, which samples
+# raw image pixels and collapses to #000000 on dark/AMOLED wallpapers.
+[config.custom_colors]
+red     = { color = "#e5534b", blend = true }
+green   = { color = "#57ab5a", blend = true }
+yellow  = { color = "#c69026", blend = true }
+blue    = { color = "#539bf5", blend = true }
+magenta = { color = "#b083f0", blend = true }
+cyan    = { color = "#39c5cf", blend = true }
+
 [templates.waybar]
 input_path = "~/.config/matugen/templates/waybar-colors.css"
 output_path = "~/.config/waybar/colors.css"
 post_hook = "pkill -x waybar; sleep 0.3; (waybar &disown) &"
+
+# Notification colors as a dunst drop-in (dunstrc keeps the layout).
+[templates.dunst]
+input_path = "~/.config/matugen/templates/dunst-colors.conf"
+output_path = "~/.config/dunst/dunstrc.d/50-colors.conf"
+post_hook = "dunstctl reload || true"
 
 [templates.hyprlock]
 input_path = "~/.config/matugen/templates/hyprlock.conf"
@@ -20,6 +39,14 @@ post_hook = "hyprctl reload"
 [templates.kitty]
 input_path = "~/.config/matugen/templates/kitty-colors.conf"
 output_path = "~/.config/kitty/colors.conf"
+# SIGUSR1 = kitty reloads its config in every open window.
+post_hook = "pkill -USR1 -x kitty || true"
+
+# Powerline prompt colors. Open shells re-source this before each prompt,
+# so no post_hook is needed.
+[templates.zsh]
+input_path = "~/.config/matugen/templates/zsh-colors.zsh"
+output_path = "~/.local/state/fawdots/zsh-colors.zsh"
 
 [templates.gtk3]
 input_path = "~/.config/matugen/templates/gtk3-colors.css"

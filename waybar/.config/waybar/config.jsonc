@@ -9,15 +9,11 @@
 
 	"modules-left": ["hyprland/workspaces", "hyprland/window"],
 	"modules-center": [],
-	"modules-right": ["network", "tray", "memory", "temperature#cpu", "temperature#gpu", "bluetooth", "battery", "pulseaudio", "custom/clock"],
+	"modules-right": ["network", "tray", "image#sysmon", "bluetooth", "battery", "pulseaudio", "custom/clock"],
 
 	"hyprland/workspaces": {
-		"format": "{icon}",
-		"on-click": "activate",
-		"format-icons": {
-			"active": "●",
-			"default": "○"
-		}
+		"format": "{name}",
+		"on-click": "activate"
 	},
 
 	"hyprland/window": {
@@ -31,66 +27,65 @@
 		"spacing": 10
 	},
 
-	"temperature#cpu": {
-		"hwmon-path": "/sys/class/hwmon/hwmon5/temp1_input",
-		"format": "󰘚 {temperatureC}°C",
-		"interval": 5,
-		"critical-threshold": 70
-	},
 
-	"temperature#gpu": {
-		"hwmon-path": "/sys/class/hwmon/hwmon4/temp1_input",
-		"format": "󰢮 {temperatureC}°C",
-		"interval": 5,
-		"critical-threshold": 70
-	},
 
-	"memory": {
-		"format": "󰍛 {percentage}%",
-		"interval": 5,
-		"tooltip-format": "{used:0.1f}GiB / {total:0.1f}GiB"
+
+	// Live CPU / GPU / RAM rounded bars (an SVG the script rewrites each run);
+	// click for the popover (waybar-popover sysmon). Script prints the SVG path.
+	// "size" must match BAR_W in waybar-sysmon.
+	"image#sysmon": {
+		"exec": "~/.local/bin/waybar-sysmon",
+		"size": 28,
+		"interval": 2,
+		"tooltip": false,
+		"on-click": "~/.local/bin/waybar-popover sysmon",
+		"on-click-right": "kitty -e btop"
 	},
 
 	"network": {
-		"format-wifi": "{bandwidthDownBytes}  {bandwidthUpBytes}   {essid}",
-		"format-ethernet": " Wired  {bandwidthDownBytes}  {bandwidthUpBytes}",
-		"format-disconnected": " Disconnected",
-		"tooltip-format": "{ifname}: {ipaddr}/{cidr}",
-		"on-click": "nm-connection-editor",
-		"interval": 3
+		"format-wifi": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㭚</span>{bandwidthDownBytes} <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㮆</span>{bandwidthUpBytes}  <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䩔</span> {essid}",
+		"format-ethernet": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䕀</span> Wired  <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㭚</span>{bandwidthDownBytes} <span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㮆</span>{bandwidthUpBytes}",
+		"format-disconnected": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䩚</span> Disconnected",
+		"interval": 3,
+		"tooltip": false,
+		"on-click": "~/.local/bin/waybar-popover network",
+		"on-click-right": "nm-connection-editor"
 	},
 
 	"bluetooth": {
-		"format": "",
-		"format-disabled": "󰂲",
-		"format-connected": "",
-		"tooltip-format": "{controller_alias}\t{controller_address}",
-		"tooltip-format-connected": "{controller_alias}\t{controller_address}\n\n{device_enumerate}",
-		"tooltip-format-enumerate-connected": "{device_alias}\t{device_address}",
-		"on-click": "blueman-manager",
-		"font-size": 12
+		"format": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱌</span>",
+		"format-disabled": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱉</span>",
+		"format-connected": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㱌</span>",
+		"font-size": 12,
+		"tooltip": false,
+		"on-click": "~/.local/bin/waybar-popover bluetooth",
+		"on-click-right": "blueman-manager"
 	},
 
 	"battery": {
 		"format": "{icon}",
-		"format-charging": "",
-		"format-icons": ["", "", "", "", ""],
+		"format-charging": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㯝</span>",
+		"format-icons": ["<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㯠</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㯢</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㯣</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㯤</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>㯡</span>"],
 		"states": {
 			"warning": 30,
 			"critical": 15
 		},
-		"font-size": 20
+		"font-size": 20,
+		"tooltip": false,
+		"on-click": "~/.local/bin/waybar-popover battery"
 	},
 
 	"pulseaudio": {
 		"format": "{icon}",
-		"format-muted": "",
+		"format-muted": "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨓</span>",
 		"format-icons": {
-			"default": ["", "", ""]
+			"default": ["<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨑</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨐</span>", "<span font_family='hgi-stroke-rounded-bold' size='13pt' rise='-2pt'>䨐</span>"]
 		},
-		"on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-		"on-click-right": "pavucontrol",
-		"font-size": 12
+		"font-size": 12,
+		"tooltip": false,
+		"on-click": "~/.local/bin/waybar-popover sound",
+		"on-click-middle": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+		"on-click-right": "pavucontrol"
 	},
 
 	"custom/clock": {

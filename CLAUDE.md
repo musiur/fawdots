@@ -248,11 +248,51 @@ recording, polkit agent. Multi-machine via `install.sh`.
   pass as `hl.dispatch(<your args, space-joined, literally>)`, and the real
   API is the `hl.dsp.*` table used directly inside `hyprland.lua` (e.g.
   `hl.dsp.focus({ direction = "left" })`), not positional `dispatcher
-  target` pairs. Never found a working CLI incantation for this config —
-  when a script needs to focus/target a specific window from outside
-  `hyprland.lua` itself, get its geometry from `hyprctl clients -j` and act
-  on that directly (e.g. `grim -g "<x>,<y> <w>x<h>"`) rather than trying to
-  dispatch to it.
+  target` pairs. **What does work: `hyprctl eval` with real Lua**, e.g.
+  `hyprctl eval 'hl.dispatch(hl.dsp.cursor.move({x=1640,y=16}))'` (verified;
+  `hyprctl cursorpos` confirms). That's how waybar tooltips get tested live:
+  move the cursor off, then step it a few px onto the module (a single jump
+  doesn't always trigger GTK's hover), wait ~2.5s, `grim`. `eval` only ever
+  prints `ok`, so to discover the API make it fail on purpose —
+  `hyprctl eval 'error(…list of hl.dsp keys…)'` returns the message. For
+  window *geometry* (screenshots), `hyprctl clients -j` + `grim -g` is
+  still simplest.
+
+- **Waybar has no hover hooks, and its tooltips are one Pango label** — so
+  "rich tooltips" are click popovers instead (`waybar-popover`, real
+  gtk-layer-shell windows). Two traps hit while building them: (1) Pango's
+  `alpha=` / `bgalpha=` are silently ignored in GTK3 labels unless the span
+  also sets an explicit color, so dim text in markup needs real hex colors
+  (GTK CSS `alpha()` is fine — prefer widgets + CSS over markup); (2) a
+  layer-shell popup that closes on `focus-out-event` must debounce it and
+  ignore it while the pointer is inside — Hyprland can bounce focus out/in
+  as the pointer crosses onto the surface, which made the calendar vanish
+  the moment you moved onto it.
+
+- **The SDDM greeter runs as `sddm` and can't read `$HOME` (mode 700)** —
+  so the login theme can't point at the wallpaper or `~/.face.icon`
+  directly. `sddm-theme-sync` copies them (plus colors) into the
+  user-owned `/var/lib/fawdots-sddm`, created once by
+  `system/sddm/install.sh`. Testing the theme needs no root or logout:
+  `sddm-greeter-qt6 --test-mode --theme <dir>` opens it as a normal window
+  (power actions report unavailable there, so those pills hide). Two QML
+  traps: a `visible: false` / zero-size `ListView` instantiates **no**
+  delegates (user/session names came out blank — use a 1×1, opacity 0
+  view), and SDDM's stock avatar is `/usr/share/sddm/faces/.face.icon`.
+- **Don't `pkill -f <pattern>` from a Bash tool call** whose own command
+  line contains that pattern — it kills the calling shell (exit 144).
+  Long process names are truncated to 15 chars for `pkill -x`
+  (`sddm-greeter-qt6` → `pkill -x sddm-greeter-qt`).
+
+- **Never use matugen's `base16.*` for terminal ANSI colors.** base16 is
+  raw image samples with no contrast guarantee — on a dark/AMOLED
+  wallpaper (e.g. the tiger one) colors 0–6 and 9–14 all came out
+  `#000000`, making neofetch labels and the prompt invisible. The kitty
+  template now uses Material tonal roles plus harmonized
+  `[config.custom_colors]` (`blend = true`) in `config.toml`, which hit a
+  readable tone in both dark and light mode. Primary itself is picked by
+  `--prefer saturation` (most *saturated* candidate, not most common
+  color) — that's why a mostly-black wallpaper still gets a red accent.
 
 ## Multi-machine status
 

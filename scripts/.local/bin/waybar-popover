@@ -1,0 +1,831 @@
+#!/usr/bin/env python3
+"""Click-to-open popovers for waybar modules (replaces GTK tooltips).
+
+Usage: waybar-popover {sysmon|network|bluetooth|battery|sound|calendar}
+
+Waybar has no hover hooks, and its tooltips are a single Pango label, so
+each module's on-click runs this instead: a small gtk-layer-shell window
+with real widgets (rounded meters, switches, a volume slider, buttons),
+centered under the pointer, live-refreshing while open.
+
+Toggle semantics: only one popover exists at a time (PID file holds
+"pid kind"). Clicking the same module again closes it; clicking another
+module swaps to that module's popover.
+
+Background: alpha(@background, 0.55) on namespace "waybar-popover", which
+hyprland.lua blurs with the same global decoration.blur settings as windows
+and waybar's own frosted bar (ignore_alpha keeps the transparent rounded
+corners clean).
+
+SAFETY (inherited from the original waybar-calendar, which once made the
+screen unclickable): never grab keyboard/pointer exclusively — keyboard
+mode is ON_DEMAND only; fixed width, non-resizable, content bounded; a
+watchdog closes the popover after WATCHDOG_SECONDS without pointer
+activity; SUPER+SHIFT+ESCAPE (hyprland.lua) force-kills it regardless.
+
+Closing: Escape, clicking the module again, or focus moving elsewhere
+(e.g. clicking another window). Focus-out is debounced and ignored while
+the pointer is inside the popover: Hyprland can bounce focus out/in when
+the pointer crosses onto the surface, which used to close the calendar the
+moment you moved onto it.
+"""
+import calendar
+import glob
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
+
+STATE_DIR = Path.home() / ".local/state/fawdots"
+PID_FILE = STATE_DIR / "waybar-popover.pid"
+COLORS_CSS = Path.home() / ".config/waybar/colors.css"
+WIDTH = 320
+WATCHDOG_SECONDS = 60
+ICON_FONT = "hgi-stroke-rounded-bold"
+
+# Hugeicons codepoints (fonts/ package; kitty/waybar use the same font).
+I = {
+    "wifi": "䩔", "wifi_off": "䩦", "wifi_disc": "䩚",
+    "bt": "㱌", "bt_off": "㱉",
+    "bat": "㯡", "bat_chg": "㯝",
+    "vol": "䨐", "vol_low": "䨑", "mute": "䨓",
+    "speed": "㻠", "cpu": "㺌", "gpu": "䃭", "ram": "㶽",
+    "cal": "㳦", "settings": "䛂", "down": "㭚", "up": "㮆",
+    "phones": "䄯", "link": "䊔", "sliders": "䝆",
+}
+
+
+# --------------------------------------------------------------- helpers
+def read(path, default=None):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return default
+
+
+def run(*cmd, timeout=2):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def spawn(*cmd):
+    subprocess.Popen(cmd, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def theme_colors():
+    c = {"background": "#111318", "foreground": "#e2e2e9", "primary": "#acc7ff",
+         "surface": "#1d2024", "on_surface_variant": "#c4c6d0",
+         "outline": "#44474e", "on_primary": "#102f60"}
+    css = read(COLORS_CSS, "") or ""
+    for name, value in re.findall(r"@define-color (\w+) (#[0-9a-fA-F]+);", css):
+        c[name] = value
+    return c
+
+
+def human_bytes(n):
+    for unit in ("B", "kB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+# ----------------------------------------------------------- toggle logic
+def take_over(kind):
+    """Close any open popover. Returns False if it was this same kind
+    (i.e. the click meant 'close')."""
+    if not PID_FILE.exists():
+        return True
+    try:
+        pid_s, old_kind = PID_FILE.read_text().split()
+        os.kill(int(pid_s), signal.SIGTERM)
+    except (ValueError, ProcessLookupError, PermissionError, OSError):
+        old_kind = None
+    PID_FILE.unlink(missing_ok=True)
+    return old_kind != kind
+
+
+def pointer_x():
+    out = run("hyprctl", "cursorpos")
+    m = re.match(r"\s*(-?\d+)", out)
+    return int(m.group(1)) if m else None
+
+
+# ------------------------------------------------------------ UI pieces
+def icon(ch, cls="icon"):
+    lbl = Gtk.Label()
+    lbl.set_markup(f"<span font_family='{ICON_FONT}'>{ch}</span>")
+    lbl.get_style_context().add_class(cls)
+    return lbl
+
+
+def label(text, *classes, xalign=0.0):
+    lbl = Gtk.Label(label=text, xalign=xalign)
+    lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
+    for c in classes:
+        lbl.get_style_context().add_class(c)
+    return lbl
+
+
+def header(ch, title, subtitle=""):
+    box = Gtk.Box(spacing=10)
+    box.get_style_context().add_class("header")
+    box.pack_start(icon(ch, "header-icon"), False, False, 0)
+    t = label(title, "title")
+    box.pack_start(t, False, False, 0)
+    sub = label(subtitle, "subtitle", xalign=1.0)
+    box.pack_end(sub, False, False, 0)
+    return box, t, sub
+
+
+def meter():
+    bar = Gtk.ProgressBar()
+    bar.get_style_context().add_class("meter")
+    bar.set_valign(Gtk.Align.CENTER)
+    return bar
+
+
+def set_meter(bar, p):
+    p = max(0.0, min(100.0, p or 0))
+    bar.set_fraction(p / 100)
+    ctx = bar.get_style_context()
+    ctx.remove_class("warn")
+    ctx.remove_class("crit")
+    if p >= 90:
+        ctx.add_class("crit")
+    elif p >= 75:
+        ctx.add_class("warn")
+
+
+def button(ch, text, cb):
+    b = Gtk.Button()
+    b.set_relief(Gtk.ReliefStyle.NONE)
+    b.get_style_context().add_class("pill")
+    box = Gtk.Box(spacing=6)
+    box.pack_start(icon(ch, "btn-icon"), False, False, 0)
+    box.pack_start(label(text), False, False, 0)
+    b.add(box)
+    b.connect("clicked", lambda *_: cb())
+    return b
+
+
+def info_grid(rows):
+    """rows: list of label strings. Returns (grid, {label: value_label})."""
+    g = Gtk.Grid(column_spacing=14, row_spacing=6)
+    vals = {}
+    for i, name in enumerate(rows):
+        g.attach(label(name, "key"), 0, i, 1, 1)
+        v = label("—", "val")
+        v.set_hexpand(True)
+        g.attach(v, 1, i, 1, 1)
+        vals[name] = v
+    return g, vals
+
+
+def separator():
+    s = Gtk.Separator()
+    return s
+
+
+# ------------------------------------------------------------- popovers
+class Sysmon:
+    def __init__(self, card, close):
+        self.prev = self.cpu_times()
+        hdr, _, self.sub = header(I["speed"], "System")
+        card.pack_start(hdr, False, False, 0)
+        g = Gtk.Grid(column_spacing=12, row_spacing=12)
+        self.rows = {}
+        for i, (key, ch, name) in enumerate(
+            [("cpu", I["cpu"], "CPU"), ("gpu", I["gpu"], "GPU"), ("ram", I["ram"], "Memory")]
+        ):
+            g.attach(icon(ch, "row-icon"), 0, i, 1, 1)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            top = Gtk.Box()
+            top.pack_start(label(name, "row-title"), False, False, 0)
+            pct = label("", "row-value", xalign=1.0)
+            top.pack_end(pct, False, False, 0)
+            detail = label("", "row-detail", xalign=1.0)
+            top.pack_end(detail, False, False, 8)
+            col.pack_start(top, False, False, 0)
+            bar = meter()
+            col.pack_start(bar, False, False, 0)
+            col.set_hexpand(True)
+            g.attach(col, 1, i, 1, 1)
+            self.rows[key] = (bar, pct, detail)
+        card.pack_start(g, False, False, 0)
+        card.pack_start(separator(), False, False, 0)
+        btns = Gtk.Box(spacing=8)
+        btns.pack_start(button(I["sliders"], "Open btop", lambda: (spawn("kitty", "-e", "btop"), close())), True, True, 0)
+        card.pack_start(btns, False, False, 0)
+        self.refresh()
+
+    @staticmethod
+    def cpu_times():
+        f = list(map(int, (read("/proc/stat", "") or "cpu 0 0 0 0").splitlines()[0].split()[1:]))
+        return sum(f), f[3] + (f[4] if len(f) > 4 else 0)
+
+    @staticmethod
+    def hwmon(name):
+        for d in glob.glob("/sys/class/hwmon/hwmon*"):
+            if read(f"{d}/name") == name:
+                v = read(f"{d}/temp1_input")
+                if v and v.isdigit():
+                    return int(v) / 1000
+        return None
+
+    def refresh(self):
+        total, idle = self.cpu_times()
+        dt, di = total - self.prev[0], idle - self.prev[1]
+        self.prev = (total, idle)
+        cpu = 100 * (dt - di) / dt if dt > 0 else 0
+        gpu = 0
+        for p in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"):
+            v = read(p)
+            if v and v.isdigit():
+                gpu = int(v)
+                break
+        mem = {}
+        for line in (read("/proc/meminfo", "") or "").splitlines():
+            k, v = line.split(":", 1)
+            mem[k] = int(v.split()[0])
+        tot, av = mem.get("MemTotal", 1), mem.get("MemAvailable", 0)
+        ram = (tot - av) * 100 / tot
+        ct, gt = self.hwmon("k10temp"), self.hwmon("amdgpu")
+        fmt_t = lambda t: f"{t:.0f}°C" if t is not None else ""
+        data = {
+            "cpu": (cpu, fmt_t(ct)),
+            "gpu": (gpu, fmt_t(gt)),
+            "ram": (ram, f"{(tot - av) / 1048576:.1f} / {tot / 1048576:.1f} GiB"),
+        }
+        for key, (p, det) in data.items():
+            bar, pct, detail = self.rows[key]
+            set_meter(bar, p)
+            pct.set_text(f"{p:.0f}%")
+            detail.set_text(det)
+        load = (read("/proc/loadavg", "") or "").split()[:3]
+        self.sub.set_text("load " + " ".join(load) if load else "")
+        return True
+
+
+class Network:
+    def __init__(self, card, close):
+        self.dev = None
+        self.prev = None
+        hdr, self.title, self.sub = header(I["wifi"], "Wi-Fi")
+        self.hdr_icon = hdr.get_children()[0]
+        self.switch = Gtk.Switch()
+        self.switch.set_valign(Gtk.Align.CENTER)
+        self.switch.connect("state-set", self.on_switch)
+        hdr.pack_end(self.switch, False, False, 0)
+        card.pack_start(hdr, False, False, 0)
+        g, self.vals = info_grid(["Signal", "Frequency", "Address", "Gateway", "Interface", "Download", "Upload"])
+        card.pack_start(g, False, False, 0)
+        card.pack_start(separator(), False, False, 0)
+        btns = Gtk.Box(spacing=8)
+        btns.pack_start(button(I["settings"], "Network settings",
+                               lambda: (spawn("nm-connection-editor"), close())), True, True, 0)
+        card.pack_start(btns, False, False, 0)
+        self._busy = False
+        self.refresh()
+
+    def on_switch(self, _sw, state):
+        if not self._busy:
+            run("nmcli", "radio", "wifi", "on" if state else "off", timeout=5)
+        return False
+
+    def refresh(self):
+        radio = run("nmcli", "radio", "wifi").strip() == "enabled"
+        self._busy = True
+        self.switch.set_active(radio)
+        self._busy = False
+        dev = None
+        for line in run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "dev").splitlines():
+            d, t, st = (line.split(":") + ["", ""])[:3]
+            if st == "connected" and t in ("wifi", "ethernet"):
+                dev, kind = d, t
+                break
+        v = self.vals
+        if not dev:
+            self.title.set_text("Wi-Fi" if radio else "Wi-Fi off")
+            self.sub.set_text("Not connected" if radio else "")
+            for k in v:
+                v[k].set_text("—")
+            return True
+        show = run("nmcli", "-t", "-f", "GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY", "dev", "show", dev)
+        info = dict(l.split(":", 1) for l in show.splitlines() if ":" in l)
+        self.title.set_text(info.get("GENERAL.CONNECTION", dev))
+        v["Interface"].set_text(dev)
+        v["Address"].set_text(info.get("IP4.ADDRESS[1]", "—"))
+        v["Gateway"].set_text(info.get("IP4.GATEWAY", "") or "—")
+        if kind == "wifi":
+            for line in run("nmcli", "-t", "-f", "ACTIVE,SIGNAL,FREQ", "dev", "wifi").splitlines():
+                parts = line.split(":")
+                if parts[0] == "yes":
+                    v["Signal"].set_text(f"{parts[1]}%")
+                    self.sub.set_text("")
+                    mhz = re.match(r"(\d+)", parts[2] or "")
+                    v["Frequency"].set_text(f"{int(mhz.group(1)) / 1000:.1f} GHz" if mhz else "—")
+                    break
+        else:
+            self.sub.set_text("Wired")
+            v["Signal"].set_text("—")
+            v["Frequency"].set_text("—")
+        rx = int(read(f"/sys/class/net/{dev}/statistics/rx_bytes", "0") or 0)
+        tx = int(read(f"/sys/class/net/{dev}/statistics/tx_bytes", "0") or 0)
+        now = time.monotonic()
+        if self.prev and self.dev == dev:
+            dt = max(now - self.prev[2], 0.001)
+            v["Download"].set_text(f"{human_bytes((rx - self.prev[0]) / dt)}/s")
+            v["Upload"].set_text(f"{human_bytes((tx - self.prev[1]) / dt)}/s")
+        self.prev, self.dev = (rx, tx, now), dev
+        return True
+
+
+class Bluetooth:
+    def __init__(self, card, close):
+        hdr, self.title, self.sub = header(I["bt"], "Bluetooth")
+        self.switch = Gtk.Switch()
+        self.switch.set_valign(Gtk.Align.CENTER)
+        self.switch.connect("state-set", self.on_switch)
+        hdr.pack_end(self.switch, False, False, 0)
+        card.pack_start(hdr, False, False, 0)
+        self.adapter = label("", "muted")
+        card.pack_start(self.adapter, False, False, 0)
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.pack_start(self.list, False, False, 0)
+        card.pack_start(separator(), False, False, 0)
+        btns = Gtk.Box(spacing=8)
+        btns.pack_start(button(I["settings"], "Manage devices",
+                               lambda: (spawn("blueman-manager"), close())), True, True, 0)
+        card.pack_start(btns, False, False, 0)
+        self._busy = False
+        self._sig = None
+        self.refresh()
+
+    def on_switch(self, _sw, state):
+        if not self._busy:
+            run("bluetoothctl", "power", "on" if state else "off", timeout=5)
+        return False
+
+    def refresh(self):
+        show = run("bluetoothctl", "show")
+        powered = "Powered: yes" in show
+        alias = re.search(r"Alias: (.+)", show)
+        self._busy = True
+        self.switch.set_active(powered)
+        self._busy = False
+        devices = []
+        if powered:
+            for line in run("bluetoothctl", "devices", "Connected").splitlines():
+                m = re.match(r"Device (\S+) (.+)", line)
+                if not m:
+                    continue
+                inf = run("bluetoothctl", "info", m.group(1))
+                bat = re.search(r"Battery Percentage: \S+ \((\d+)\)", inf)
+                devices.append((m.group(2), int(bat.group(1)) if bat else None))
+        sig = (powered, tuple(devices))
+        if sig == self._sig:
+            return True
+        self._sig = sig
+        self.adapter.set_text(f"Adapter · {alias.group(1)}" if alias and powered else "Adapter off")
+        for ch in self.list.get_children():
+            self.list.remove(ch)
+        if not powered:
+            self.list.pack_start(label("Bluetooth is off", "muted"), False, False, 0)
+        elif not devices:
+            self.list.pack_start(label("No devices connected", "muted"), False, False, 0)
+        for name, bat in devices:
+            row = Gtk.Box(spacing=10)
+            row.get_style_context().add_class("device")
+            row.pack_start(icon(I["phones"], "row-icon"), False, False, 0)
+            row.pack_start(label(name, "row-title"), True, True, 0)
+            if bat is not None:
+                row.pack_end(label(f"{bat}%", "row-value"), False, False, 0)
+            self.list.pack_start(row, False, False, 0)
+        self.list.show_all()
+        return True
+
+
+class Battery:
+    BAT = next(iter(sorted(glob.glob("/sys/class/power_supply/BAT*"))), None)
+
+    def __init__(self, card, close):
+        hdr, self.title, self.sub = header(I["bat"], "Battery")
+        self.hdr_icon = hdr.get_children()[0]
+        card.pack_start(hdr, False, False, 0)
+        top = Gtk.Box()
+        self.big = label("", "big-number")
+        top.pack_start(self.big, False, False, 0)
+        self.state = label("", "subtitle", xalign=1.0)
+        top.pack_end(self.state, False, False, 0)
+        card.pack_start(top, False, False, 0)
+        self.bar = meter()
+        self.bar.get_style_context().add_class("thick")
+        card.pack_start(self.bar, False, False, 0)
+        g, self.vals = info_grid(["Time left", "Power draw", "Health"])
+        card.pack_start(g, False, False, 0)
+        self.refresh()
+
+    def refresh(self):
+        b = self.BAT
+        if not b:
+            self.big.set_text("No battery")
+            return True
+        num = lambda n: int(read(f"{b}/{n}", "0") or 0)
+        cap = num("capacity")
+        status = read(f"{b}/status", "Unknown")
+        now_, full, design = num("charge_now"), num("charge_full"), num("charge_full_design")
+        cur, volt = num("current_now"), num("voltage_now")
+        if not now_:  # energy_* based batteries
+            now_, full, design = num("energy_now"), num("energy_full"), num("energy_full_design")
+            watts = num("power_now") / 1e6
+            rate = num("power_now")
+        else:
+            watts = cur * volt / 1e12
+            rate = cur
+        self.big.set_text(f"{cap}%")
+        self.state.set_text(status)
+        self.hdr_icon.set_markup(
+            f"<span font_family='{ICON_FONT}'>{I['bat_chg'] if status == 'Charging' else I['bat']}</span>")
+        self.bar.set_fraction(cap / 100)
+        ctx = self.bar.get_style_context()
+        for c in ("warn", "crit"):
+            ctx.remove_class(c)
+        if cap <= 15 and status != "Charging":
+            ctx.add_class("crit")
+        elif cap <= 30 and status != "Charging":
+            ctx.add_class("warn")
+        hours = None
+        if rate > 0:
+            if status == "Discharging":
+                hours = now_ / rate
+            elif status == "Charging":
+                hours = (full - now_) / rate
+        if hours is not None:
+            h, m = int(hours), int((hours % 1) * 60)
+            suffix = "until full" if status == "Charging" else "remaining"
+            self.vals["Time left"].set_text(f"{h} h {m:02d} min {suffix}")
+        else:
+            self.vals["Time left"].set_text("—")
+        self.vals["Power draw"].set_text(f"{watts:.1f} W" if watts else "—")
+        self.vals["Health"].set_text(f"{full * 100 / design:.0f}%" if design else "—")
+        self.sub.set_text("")
+        return True
+
+
+class Sound:
+    def __init__(self, card, close):
+        hdr, self.title, self.sub = header(I["vol"], "Sound")
+        self.hdr_icon = hdr.get_children()[0]
+        card.pack_start(hdr, False, False, 0)
+        self.device = label("", "muted")
+        card.pack_start(self.device, False, False, 0)
+        row = Gtk.Box(spacing=10)
+        self.mute_btn = Gtk.Button()
+        self.mute_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.mute_btn.get_style_context().add_class("round")
+        self.mute_icon = icon(I["vol"], "btn-icon")
+        self.mute_btn.add(self.mute_icon)
+        self.mute_btn.connect("clicked", lambda *_: (run("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"), self.refresh()))
+        row.pack_start(self.mute_btn, False, False, 0)
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.scale.set_draw_value(False)
+        self.scale.set_hexpand(True)
+        self.scale.connect("value-changed", self.on_scale)
+        row.pack_start(self.scale, True, True, 0)
+        self.pct = label("", "row-value", xalign=1.0)
+        self.pct.set_width_chars(4)
+        row.pack_start(self.pct, False, False, 0)
+        card.pack_start(row, False, False, 0)
+        card.pack_start(separator(), False, False, 0)
+        btns = Gtk.Box(spacing=8)
+        btns.pack_start(button(I["sliders"], "Sound mixer",
+                               lambda: (spawn("pavucontrol"), close())), True, True, 0)
+        card.pack_start(btns, False, False, 0)
+        self._busy = False
+        self.refresh()
+
+    def on_scale(self, scale):
+        v = int(scale.get_value())
+        self.pct.set_text(f"{v}%")
+        if not self._busy:
+            run("wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{v}%")
+
+    def refresh(self):
+        out = run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+        m = re.search(r"Volume: ([\d.]+)", out)
+        muted = "MUTED" in out
+        vol = round(float(m.group(1)) * 100) if m else 0
+        desc = re.search(r'node\.description = "([^"]+)"', run("wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"))
+        self.device.set_text(desc.group(1) if desc else "")
+        self._busy = True
+        if not self.scale.has_grab():
+            self.scale.set_value(vol)
+        self._busy = False
+        self.pct.set_text(f"{vol}%")
+        self.sub.set_text("Muted" if muted else "")
+        ch = I["mute"] if muted else (I["vol_low"] if vol < 40 else I["vol"])
+        for w in (self.hdr_icon, self.mute_icon):
+            w.set_markup(f"<span font_family='{ICON_FONT}'>{ch}</span>")
+        ctx = self.scale.get_style_context()
+        (ctx.add_class if muted else ctx.remove_class)("muted-scale")
+        return True
+
+
+class Calendar:
+    def __init__(self, card, close):
+        self.today = datetime.now().date()
+        self.view = [self.today.year, self.today.month]
+        wd = label(self.today.strftime("%A").upper(), "weekday")
+        card.pack_start(wd, False, False, 0)
+        card.pack_start(label(self.today.strftime("%-d %B %Y"), "big-date"), False, False, 0)
+        card.pack_start(separator(), False, False, 0)
+        nav = Gtk.Box()
+        self.month_btn = Gtk.Button()
+        self.month_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.month_btn.get_style_context().add_class("month")
+        self.month_btn.set_tooltip_text("Back to today")
+        self.month_btn.connect("clicked", lambda *_: self.go(None))
+        nav.pack_start(self.month_btn, False, False, 0)
+        for txt, d in (("›", 1), ("‹", -1)):
+            b = Gtk.Button(label=txt)
+            b.set_relief(Gtk.ReliefStyle.NONE)
+            b.get_style_context().add_class("arrow")
+            b.connect("clicked", lambda *_, d=d: self.go(d))
+            nav.pack_end(b, False, False, 0)
+        card.pack_start(nav, False, False, 0)
+        grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True)
+        self.model = calendar.Calendar(firstweekday=6)  # Sunday-first
+        for c, n in enumerate("SMTWTFS"):
+            grid.attach(label(n, "dow", xalign=0.5), c, 0, 1, 1)
+        self.cells = []
+        for r in range(6):
+            for c in range(7):
+                lbl = Gtk.Label()
+                lbl.set_size_request(32, 32)
+                grid.attach(lbl, c, r + 1, 1, 1)
+                self.cells.append(lbl)
+        card.pack_start(grid, False, False, 0)
+        self.render()
+
+    def go(self, delta):
+        if delta is None:
+            self.view = [self.today.year, self.today.month]
+        else:
+            m0 = self.view[1] - 1 + delta
+            self.view = [self.view[0] + m0 // 12, m0 % 12 + 1]
+        self.render()
+
+    def render(self):
+        y, m = self.view
+        self.month_btn.set_label(datetime(y, m, 1).strftime("%B %Y"))
+        first = next(iter(self.model.itermonthdates(y, m)))
+        for i, lbl in enumerate(self.cells):  # always 6 rows: fixed height
+            d = first + timedelta(days=i)
+            ctx = lbl.get_style_context()
+            for c in ("today", "other"):
+                ctx.remove_class(c)
+            ctx.add_class("day")
+            lbl.set_text(str(d.day))
+            if d == self.today:
+                ctx.add_class("today")
+            elif d.month != m:
+                ctx.add_class("other")
+
+    def refresh(self):
+        return True
+
+
+KINDS = {"sysmon": Sysmon, "network": Network, "bluetooth": Bluetooth,
+         "battery": Battery, "sound": Sound, "calendar": Calendar}
+REFRESH = {"sysmon": 2, "network": 2, "bluetooth": 3, "battery": 5, "sound": 2}
+
+
+def css(c):
+    return f"""
+    window {{ background-color: transparent; }}
+    .card {{
+        background-color: alpha({c["background"]}, 0.55);
+        border: 1px solid alpha({c["foreground"]}, 0.10);
+        border-radius: 16px;
+        padding: 16px;
+        color: {c["foreground"]};
+        font-family: "Ubuntu", sans-serif;
+        font-size: 12px;
+    }}
+    .header-icon {{ font-size: 18px; color: {c["primary"]}; }}
+    .title {{ font-size: 15px; font-weight: 700; }}
+    .subtitle, .muted, .key, .row-detail {{ color: alpha({c["foreground"]}, 0.6); }}
+    .key {{ font-size: 11px; }}
+    .val {{ font-weight: 500; }}
+    .row-icon {{ font-size: 16px; color: {c["primary"]}; }}
+    .row-title {{ font-weight: 700; }}
+    .row-value {{ font-weight: 700; font-feature-settings: "tnum"; }}
+    .row-detail {{ font-size: 11px; }}
+    .big-number {{ font-size: 28px; font-weight: 700; }}
+    separator {{
+        background-color: alpha({c["foreground"]}, 0.10);
+        min-height: 1px;
+    }}
+
+    progressbar.meter trough {{
+        min-height: 6px; border-radius: 999px; border: none;
+        background-color: alpha({c["foreground"]}, 0.12);
+    }}
+    progressbar.meter progress {{
+        min-height: 6px; border-radius: 999px; border: none;
+        background-color: {c["primary"]};
+    }}
+    progressbar.meter.thick trough, progressbar.meter.thick progress {{ min-height: 10px; }}
+    progressbar.meter.warn progress {{ background-color: #f5a623; }}
+    progressbar.meter.crit progress {{ background-color: #e05555; }}
+
+    button {{
+        background: transparent; border: none; box-shadow: none;
+        color: {c["foreground"]}; min-height: 0; border-radius: 999px;
+    }}
+    button.pill {{
+        background-color: alpha({c["foreground"]}, 0.08);
+        padding: 7px 14px;
+    }}
+    button.pill:hover, button.round:hover, .month:hover, .arrow:hover {{
+        background-color: alpha({c["primary"]}, 0.22);
+    }}
+    button.round {{
+        background-color: alpha({c["foreground"]}, 0.08);
+        min-width: 30px; min-height: 30px; padding: 0;
+    }}
+    .btn-icon {{ font-size: 15px; color: {c["primary"]}; }}
+
+    switch {{
+        background-color: alpha({c["foreground"]}, 0.15);
+        border: none; border-radius: 999px; min-height: 22px;
+    }}
+    switch:checked {{ background-color: {c["primary"]}; }}
+    switch slider {{
+        background-color: {c["foreground"]}; border: none; box-shadow: none;
+        border-radius: 999px; min-width: 18px; min-height: 18px; margin: 2px;
+    }}
+    switch:checked slider {{ background-color: {c["on_primary"]}; }}
+
+    scale trough {{
+        min-height: 6px; border-radius: 999px; border: none;
+        background-color: alpha({c["foreground"]}, 0.12);
+    }}
+    scale highlight {{ border-radius: 999px; background-color: {c["primary"]}; }}
+    scale.muted-scale highlight {{ background-color: alpha({c["foreground"]}, 0.35); }}
+    scale slider {{
+        min-width: 16px; min-height: 16px; border-radius: 999px; border: none;
+        background-color: {c["foreground"]}; box-shadow: none; margin: -6px;
+    }}
+
+    .weekday {{
+        font-size: 10px; font-weight: 700; letter-spacing: 2px; color: {c["primary"]};
+    }}
+    .big-date {{ font-size: 20px; font-weight: 700; }}
+    .month {{ font-size: 13px; font-weight: 700; padding: 4px 8px; margin-left: -8px; }}
+    .arrow {{ font-size: 16px; min-width: 26px; padding: 2px 6px; }}
+    .dow {{
+        font-size: 10px; font-weight: 700;
+        color: alpha({c["foreground"]}, 0.45); margin: 4px 0 2px 0;
+    }}
+    .day {{ font-size: 12px; border-radius: 999px; margin: 1px 4px; }}
+    .other {{ color: alpha({c["foreground"]}, 0.28); }}
+    .today {{
+        background-color: {c["primary"]}; color: {c["on_primary"]}; font-weight: 700;
+    }}
+    """
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in KINDS:
+        sys.exit(f"usage: {Path(sys.argv[0]).name} {{{'|'.join(KINDS)}}}")
+    kind = sys.argv[1]
+    if not take_over(kind):
+        return  # same module clicked again: that was a close
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    PID_FILE.write_text(f"{os.getpid()} {kind}")
+    px = pointer_x()
+
+    win = Gtk.Window()
+    win.set_resizable(False)
+    win.set_size_request(WIDTH, -1)
+    win.set_app_paintable(True)
+    screen = win.get_screen()
+    visual = screen.get_rgba_visual()
+    if visual and screen.is_composited():
+        win.set_visual(visual)  # needed for transparent rounded corners
+
+    GtkLayerShell.init_for_window(win)
+    GtkLayerShell.set_namespace(win, "waybar-popover")
+    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.TOP)
+    GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, True)
+    GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.TOP, 6)
+    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+    # Center under the click (pointer x), clamped to the screen edge.
+    mon = Gdk.Display.get_default().get_monitor(0)
+    sw = mon.get_geometry().width if mon else 1920
+    right = 8 if px is None else sw - px - WIDTH // 2
+    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, max(8, min(right, sw - WIDTH - 8)))
+
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+    card.get_style_context().add_class("card")
+    win.add(card)
+
+    state = {"closed": False, "inside": False, "focused": False,
+             "pending": None, "last_activity": time.monotonic()}
+
+    def close(*_):
+        if state["closed"]:
+            return False
+        state["closed"] = True
+        try:
+            if PID_FILE.read_text().split()[0] == str(os.getpid()):
+                PID_FILE.unlink()
+        except (OSError, IndexError):
+            pass
+        Gtk.main_quit()
+        return False
+
+    view = KINDS[kind](card, close)
+
+    prov = Gtk.CssProvider()
+    prov.load_from_data(css(theme_colors()).encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def activity(*_):
+        state["last_activity"] = time.monotonic()
+        return False
+
+    def on_enter(*_):
+        state["inside"] = True
+        return activity()
+
+    def on_leave(_w, ev):
+        # Leaving into a child widget isn't leaving the popover.
+        if ev.detail != Gdk.NotifyType.INFERIOR:
+            state["inside"] = False
+        return activity()
+
+    def on_focus_in(*_):
+        state["focused"] = True
+        if state["pending"]:
+            GLib.source_remove(state["pending"])
+            state["pending"] = None
+
+    def really_close_on_focus_loss():
+        state["pending"] = None
+        if not state["inside"]:
+            close()
+        return False
+
+    def on_focus_out(*_):
+        # Debounced: a focus bounce (out, then straight back in) when the
+        # pointer crosses onto the surface must not close the popover.
+        if state["focused"] and not state["pending"]:
+            state["pending"] = GLib.timeout_add(350, really_close_on_focus_loss)
+
+    def watchdog():
+        if time.monotonic() - state["last_activity"] > WATCHDOG_SECONDS:
+            close()
+            return False
+        return True
+
+    win.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                   | Gdk.EventMask.POINTER_MOTION_MASK)
+    win.connect("enter-notify-event", on_enter)
+    win.connect("leave-notify-event", on_leave)
+    win.connect("motion-notify-event", activity)
+    win.connect("focus-in-event", on_focus_in)
+    win.connect("focus-out-event", on_focus_out)
+    win.connect("destroy", close)
+    win.connect("key-press-event",
+                lambda _w, e: close() if e.keyval == Gdk.KEY_Escape else None)
+
+    if kind in REFRESH:
+        GLib.timeout_add_seconds(REFRESH[kind], view.refresh)
+    GLib.timeout_add_seconds(5, watchdog)
+
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

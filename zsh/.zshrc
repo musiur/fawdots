@@ -1,5 +1,8 @@
 export ZSH="/usr/share/oh-my-zsh"
-ZSH_THEME="robbyrussell"
+# Custom powerline theme, colored from the wallpaper via matugen — lives in
+# this repo's zsh package at ~/.config/zsh/themes/fawdots.zsh-theme.
+ZSH_CUSTOM="$HOME/.config/zsh"
+ZSH_THEME="fawdots"
 plugins=(git)
 source "$ZSH/oh-my-zsh.sh"
 
