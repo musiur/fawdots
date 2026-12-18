@@ -175,6 +175,24 @@ else
 	note "After logging into Hyprland, run: ~/.local/bin/matugen-apply /usr/share/hypr/wall2.png"
 fi
 
+# Optional: Android apps via Waydroid (~1 GB image download, so opt-in).
+# FAWDOTS_WAYDROID=yes|no skips the question (e.g. unattended runs);
+# without a terminal to ask on, it's skipped.
+want_waydroid="${FAWDOTS_WAYDROID:-}"
+if [ -z "$want_waydroid" ] && [ -t 0 ]; then
+	printf '\n%s%s==>%s %sSet up Waydroid to run Android apps (Play Store optional, ~1 GB download)?%s [y/N] ' \
+		"$c_bold" "$c_green" "$c_reset" "$c_bold" "$c_reset"
+	read -r want_waydroid
+fi
+case "$want_waydroid" in
+[yY]*)
+	./system/waydroid/install.sh || note "Waydroid setup failed; re-run later with: ./system/waydroid/install.sh"
+	;;
+*)
+	note "Skipping Waydroid. Set it up any time with: ./system/waydroid/install.sh"
+	;;
+esac
+
 step "Done"
 note "Log out/in (or restart Hyprland) to pick up autostart-only changes (new"
 note "exec-once entries, etc.) — everything else just applied live above."

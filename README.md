@@ -70,6 +70,19 @@ fawdots/
   QML stays root-owned — the user can change data, not greeter code.
   Preview without logging out:
   `sddm-greeter-qt6 --test-mode --theme /usr/share/sddm/themes/fawdots`.
+- **Android apps (Waydroid, optional)**: `install.sh` asks at the end
+  whether to set it up (`FAWDOTS_WAYDROID=yes|no` answers unattended);
+  or run `system/waydroid/install.sh [--gapps|--vanilla] [--reinit]` any
+  time. Installs `waydroid`, downloads the Android image (with or without
+  the Play Store), enables `waydroid-container`, and fixes networking:
+  Docker's `FORWARD` DROP policy silently cuts Android off the internet, so
+  `waydroid-docker-fix.service` (in `system/waydroid/`, `WantedBy`/`PartOf`
+  docker) allows `waydroid0` in `DOCKER-USER` on every docker start; ufw
+  and firewalld are opened too when active. Start with
+  `waydroid session start &`, wait ~15s, then `waydroid show-full-ui`
+  (opening the UI before Android finishes booting fails with
+  "Service Manager never appeared"). Android's Wi-Fi toggle never works —
+  it's a virtual wired link.
 - **Boot (Plymouth, quiet)**: no boot menu and no console text — the Arch
   logo with a thin progress bar under it, from power-on straight into SDDM.
   `system/boot/install.sh` (sudo; `install.sh` runs it on systemd-boot +
