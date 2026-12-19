@@ -83,6 +83,14 @@ fawdots/
   (opening the UI before Android finishes booting fails with
   "Service Manager never appeared"). Android's Wi-Fi toggle never works —
   it's a virtual wired link.
+  - **Broken or never worked?** `system/waydroid/recover.sh` repairs it and
+    test-boots Android, keeping apps and data (`--check` only diagnoses). If
+    that isn't enough: `--fresh-image` re-downloads Android, then
+    `--reset-data` starts with empty data (the old data is set aside, not
+    deleted).
+  - **Uninstall:** `system/waydroid/uninstall.sh` removes the package,
+    image, service, firewall rules and launcher entries, and asks whether to
+    delete your Android apps and data (`--keep-data` / `--purge-data`).
 - **Boot (Plymouth, quiet)**: no boot menu and no console text — the Arch
   logo with a thin progress bar under it, from power-on straight into SDDM.
   `system/boot/install.sh` (sudo; `install.sh` runs it on systemd-boot +

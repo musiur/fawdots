@@ -17,6 +17,8 @@
 #      internet — installs waydroid-docker-fix.service to allow waydroid0
 #      (re-applied on every docker start). Also opens ufw/firewalld if active.
 #
+# Broken? recover.sh repairs it. Done with it? uninstall.sh removes it all.
+#
 # Runs as the desktop user and sudo's the root steps (waydroid's session
 # must belong to the user, not root).
 set -euo pipefail
@@ -36,7 +38,7 @@ for arg in "$@"; do
 	--vanilla) variant=VANILLA ;;
 	--reinit) reinit=1 ;;
 	-h | --help)
-		sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -46,15 +48,8 @@ for arg in "$@"; do
 	esac
 done
 
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && tput setaf 1 >/dev/null 2>&1; then
-	c_reset=$(tput sgr0) c_bold=$(tput bold) c_dim=$(tput dim)
-	c_green=$(tput setaf 2) c_yellow=$(tput setaf 3)
-else
-	c_reset="" c_bold="" c_dim="" c_green="" c_yellow=""
-fi
-step() { printf '\n%s%s==>%s %s%s%s\n' "$c_bold" "$c_green" "$c_reset" "$c_bold" "$*" "$c_reset"; }
-note() { printf '%s    %s%s\n' "$c_dim" "$*" "$c_reset"; }
-warn() { printf '%s    %s%s\n' "$c_yellow" "$*" "$c_reset"; }
+# shellcheck source=lib.sh
+. "$here/lib.sh"
 
 # --- 1. kernel support ---------------------------------------------------
 step "Checking kernel binder support"
@@ -75,7 +70,7 @@ step "Installing waydroid"
 sudo pacman -S --needed waydroid
 
 # --- 3. Android image --------------------------------------------------------
-if [ -f /var/lib/waydroid/waydroid.cfg ] && [ "$reinit" -eq 0 ]; then
+if wd_image_complete && [ "$reinit" -eq 0 ]; then
 	step "Android image already initialized — skipping download"
 	note "re-run with --reinit (plus --gapps/--vanilla) to switch images"
 else
@@ -89,14 +84,14 @@ else
 		fi
 	fi
 	step "Downloading the Android image ($variant, ~1 GB)"
-	init_args=(-s "$variant")
-	[ "$reinit" -eq 1 ] && init_args+=(-f)
-	# A running session/container holds the image open; stop it for --reinit.
-	if [ "$reinit" -eq 1 ]; then
-		waydroid session stop 2>/dev/null || true
-		sudo systemctl stop waydroid-container 2>/dev/null || true
+	# A running session/container holds the image open. And init skips any image
+	# waydroid.cfg lists as downloaded, even with -f, so drop the cfg as well:
+	# otherwise a corrupt or half-downloaded image is never replaced.
+	if [ -e "$WD_DIR" ]; then
+		wd_stop
+		sudo rm -f "$WD_CFG"
 	fi
-	sudo waydroid init "${init_args[@]}"
+	sudo waydroid init -f -s "$variant"
 fi
 
 # --- 4. container service ----------------------------------------------------
