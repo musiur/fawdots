@@ -186,7 +186,7 @@ if [ -z "$want_waydroid" ] && [ -t 0 ]; then
 fi
 case "$want_waydroid" in
 [yY]*)
-	./system/waydroid/install.sh || note "Waydroid setup failed; re-run later with: ./system/waydroid/install.sh"
+	./system/waydroid/install.sh || note "Waydroid setup failed; repair it with: ./system/waydroid/recover.sh"
 	;;
 *)
 	note "Skipping Waydroid. Set it up any time with: ./system/waydroid/install.sh"
